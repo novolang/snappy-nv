@@ -1,6 +1,6 @@
 [package]
 name        = "snappy-nv"
-version     = "0.0.1"
+version     = "0.0.2"
 description = "Google's Snappy for novo-lang: the block format as a decoder that answers its output size BEFORE it writes a byte and an encoder over a caller-sized hash table, plus the framing format with its masked CRC-32C as a feed-and-drain reader and writer.  Parquet's default page compression, which nothing on the registry provided.  Interface only — every body is a todo()."
 license     = "Apache-2.0"
 
