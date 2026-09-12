@@ -1,0 +1,145 @@
+// embedded_probe.nv — this package's device claim, as a program that
+// either builds for a Cortex-M or does not.
+//
+// It is not a test.  `scripts/shard_audit.sh`'s `core-embedded` row
+// copies it and the modules it names into a package of its own and
+// runs
+//
+//   novo build --target=nrf52-qemu src/probe.nv
+//
+// which produces a real Cortex-M4 ELF or fails.
+//
+// WHAT THE CLAIM COVERS: `snptag`, and what `snptag` is, is the whole
+// Snappy block format expressed as arithmetic — the leading varint,
+// the four element kinds, every length and every offset.  A device
+// drives its own loop over it: read a byte, ask `kind_of` what it
+// means, ask `extra_bytes` how many more to read, then `literal_length`
+// or `copy_length` and `copy_offset`.  `Int` in, `Int` out, and no
+// allocator between them.
+//
+// THE DEVICE THIS IS FOR: a bootloader with a Snappy-compressed image
+// in external flash and a destination in RAM.  It has the destination
+// already, it has no heap, and it needs the output size before it
+// starts — which Snappy gives it in the first five bytes and which
+// `varint_step` reads without a buffer.
+//
+// WHAT IS NOT CLAIMED, and saying so is the honest form of the claim.
+// `snpblock`, `snpmatch` and `snpframe` all speak `Bytes`, which is a
+// heap object, and `snpframe` reaches crc-nv besides.  They are the
+// host's half.  A device wanting the decode loop writes it against
+// `snptag` and its own buffer — the module is complete for that, which
+// is the point of keeping it free of `Bytes`.
+//
+// WHAT THE TIER ACTUALLY CHECKS AT 0.0.1 is narrower than it will be.
+// Every body under `src/` is a `todo()`, so what links today is the
+// SIGNATURES and the types — `Int` in and out and no allocator
+// anywhere in the shape.  There is no arithmetic in the binary yet, so
+// this probe does not prove the tag decode is allocation-free; it
+// proves that nothing in the shape of the surface needs an allocator
+// or a host.  Keeping it green once the bodies land is a named cost of
+// the implementation step.
+
+use snptag
+
+// Every answer this probe checks, folded into one number so a single
+// comparison decides the run.  A firmware image has one line of
+// output; making it depend on all of them is what stops a passing run
+// from meaning "the first call linked".
+@tier(embedded)
+fn score() -> Int
+    var n = 0
+
+    // ── The four kinds, which is the whole format's dispatch ─────
+    if snptag.SNP_KIND_LITERAL == 0
+        n = n + 1
+    if snptag.SNP_KIND_COPY_1 == 1
+        n = n + 1
+    if snptag.SNP_KIND_COPY_2 == 2
+        n = n + 1
+    if snptag.SNP_KIND_COPY_4 == 3
+        n = n + 1
+    if snptag.kind_of(0x00) == snptag.SNP_KIND_LITERAL
+        n = n + 1
+    if snptag.kind_of(0x01) == snptag.SNP_KIND_COPY_1
+        n = n + 1
+    if snptag.kind_of(0xfe) == snptag.SNP_KIND_COPY_2
+        n = n + 1
+    if snptag.kind_of(0xff) == snptag.SNP_KIND_COPY_4
+        n = n + 1
+
+    // ── A literal, inline and with extra length bytes ────────────
+    if snptag.extra_bytes(0x00) == 0
+        n = n + 1
+    if snptag.literal_length(0x00, 0, 0, 0, 0) == 1
+        n = n + 1
+    if snptag.SNP_LITERAL_INLINE_MOST == 60
+        n = n + 1
+    if snptag.SNP_LITERAL_EXTRA_BYTES_MOST == 4
+        n = n + 1
+    if snptag.literal_header_bytes(1) == 1
+        n = n + 1
+    if snptag.literal_header_bytes(61) == 2
+        n = n + 1
+    if snptag.literal_tag(1) == 0x00
+        n = n + 1
+
+    // ── The three copies, including the one a port gets wrong ────
+    if snptag.extra_bytes(0x01) == 1
+        n = n + 1
+    if snptag.copy_length(0x01) == snptag.SNP_COPY_1_LENGTH_LEAST
+        n = n + 1
+    if snptag.copy_offset(0x01, 5, 0, 0, 0) == 5
+        n = n + 1
+    if snptag.SNP_COPY_1_LENGTH_MOST == 11
+        n = n + 1
+    if snptag.SNP_COPY_1_OFFSET_MOST == 2047
+        n = n + 1
+    if snptag.SNP_COPY_LENGTH_MOST == 64
+        n = n + 1
+    if snptag.copy_kind_for(4, 5) == snptag.SNP_KIND_COPY_1
+        n = n + 1
+    if snptag.copy_kind_for(64, 5000) == snptag.SNP_KIND_COPY_2
+        n = n + 1
+    if snptag.copy_kind_for(64, 100000) == snptag.SNP_KIND_COPY_4
+        n = n + 1
+    if snptag.kind_of(snptag.copy_tag(4, 5)) == snptag.SNP_KIND_COPY_1
+        n = n + 1
+    if snptag.copy_bytes(4, 5) == 2
+        n = n + 1
+    if snptag.copy_extra(4, 5, 0) == 5
+        n = n + 1
+
+    // ── The leading varint, read in registers ────────────────────
+    if snptag.SNP_VARINT_BYTES_MOST == 5
+        n = n + 1
+    if snptag.SNP_BLOCK_BYTES_MOST == 4294967295
+        n = n + 1
+    if snptag.varint_bytes(127) == 1
+        n = n + 1
+    if snptag.varint_bytes(128) == 2
+        n = n + 1
+    if snptag.varint_byte(128, 0) == 128
+        n = n + 1
+    if snptag.varint_byte(128, 1) == 1
+        n = n + 1
+    if snptag.varint_is_last(0x7f)
+        n = n + 1
+    if snptag.varint_step(snptag.varint_step(0, 0x80, 0), 0x01, 1) == 128
+        n = n + 1
+
+    n
+
+@tier(rt)
+fn main() [hw, time]
+    bsp.board.init()
+    // 35 is the number of checks in `score` on the path a linked build
+    // takes.  The count is printed on a failure rather than only
+    // compared, so a device that disagrees with the host says HOW MANY
+    // it lost and a bisect has somewhere to start.
+    let n = score()
+    if n == 35
+        hal.uart.write("PASS: snappy-embedded\n")
+    else
+        hal.uart.write("FAIL: snappy-embedded\n")
+    loop
+        core.rt.sleep_ms(1000)

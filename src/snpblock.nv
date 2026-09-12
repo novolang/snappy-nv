@@ -1,0 +1,228 @@
+// snpblock.nv — the block format: a decoder that answers its output
+// size before it writes a byte, and an encoder into a caller's buffer.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE SIZE AND THE DECOMPRESSION ARE TWO CALLS, and that split is this
+// package's load-bearing interface.
+//
+// A Snappy block declares its uncompressed length in a varint at the
+// front, which LZ4's block format does not.  That is the format's one
+// real gift to a reader, and taking it means the reader never has to
+// guess: `decoded_len` walks five bytes, answers the number, and
+// writes nothing.  A caller sizes a buffer from a value it has already
+// seen and checked, and `decompress_into` cannot then overrun it.
+//
+// THE ALTERNATIVE IS THE ATTACK.  A five-byte varint says four
+// gigabytes, and a decoder that allocated on the declared length would
+// turn any Snappy-carrying format into a memory bomb.  Splitting the
+// call is what makes the number something a caller compares rather
+// than something the library spends on their behalf.
+//
+// PARQUET-NV ARRIVED AT THE SAME SHAPE FROM THE OTHER SIDE.  Its
+// `PqDecompressor` is a pair of NAMED FUNCTIONS — `sized_by: fn(Bytes,
+// Int, Int) -> Int` and `run: fn(Bytes, Int, Int) -> Bytes` — and its
+// comment says why the first exists: "a caller that could only
+// decompress would have to allocate on a size a file declared, which
+// is the check this package makes everywhere else."  `decoded_len`
+// and `decompress_into` are that pair, which is why parquet-nv can
+// take this package with two named functions and no closure.
+//
+// A COPY MAY POINT INTO BYTES THIS BLOCK JUST PRODUCED, and that is
+// the other thing a port gets wrong.  Snappy encodes a run of one
+// repeated byte as a copy of length 64 at offset 1, so when the offset
+// is smaller than the length the source and destination OVERLAP and
+// the copy has to proceed one byte at a time.  A bulk move produces
+// correct output for every copy whose offset is at least its length
+// and wrong output for exactly the runs compression is mostly made of.
+
+use snptag
+
+// ── Reading ──────────────────────────────────────────────────────────
+
+// The uncompressed length the block at `off` declares, without
+// decompressing anything.
+//
+// Walks at most five bytes.  Refuses a varint that does not terminate,
+// one longer than five bytes, and one above
+// `snptag.SNP_BLOCK_BYTES_MOST` — so the number a caller then sizes a
+// buffer with has already been checked.
+//
+// THE FIRST CALL A READER MAKES, and the reason the decoder cannot
+// overrun anything.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.decoded_len(bytes.zeros(1), 0)
+//         Ok(n) => println("${n}")                            // 0
+//         Err(_) => println("malformed")
+// ```
+pub fn decoded_len(src: Bytes, off: Int) -> Result<Int, SnpError> []
+    todo("snappy-nv.snpblock.decoded_len")
+
+// How many bytes of `src` the leading varint occupies: 1 through 5.
+//
+// Published so a caller that wants to hand the element stream to
+// something else knows where it starts.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.header_bytes(bytes.zeros(1), 0)
+//         Ok(n) => println("${n}")                            // 1
+//         Err(_) => println("malformed")
+// ```
+pub fn header_bytes(src: Bytes, off: Int) -> Result<Int, SnpError> []
+    todo("snappy-nv.snpblock.header_bytes")
+
+// Decompress the block at `off` into `dst` at `dst_off`.
+//
+// Answers the bytes written, which is what `decoded_len` said.
+// Refuses, before writing anything, a `dst` with less room than the
+// declared length; refuses, while writing, a copy whose offset reaches
+// before the start of this block's output, a copy offset of zero, a
+// truncated element, and a final length that disagrees with the
+// declaration.
+//
+// **It cannot overrun `dst`**: every element's length is checked
+// against the room left, and the declared total is checked against the
+// whole buffer first.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.decompress_into(bytes.zeros(1), 0, 1, bytes.zeros(16), 0)
+//         Ok(n) => println("${n}")                            // 0
+//         Err(_) => println("malformed")
+// ```
+pub fn decompress_into(src: Bytes, off: Int, len: Int, dst: Bytes,
+                       dst_off: Int) -> Result<Int, SnpError> []
+    todo("snappy-nv.snpblock.decompress_into")
+
+// Decompress the block at `off`, allocating the output.
+//
+// The convenience for a caller reading one block, and the one
+// `decompress_into` exists to avoid.  Still bounded: `limit` is the
+// caller's ceiling and a block declaring more is refused with
+// `SnpOutputTooSmall` before a byte is allocated.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.decompress(bytes.zeros(1), 0, 1, 65536)
+//         Ok(out) => println("${bytes.len(out)}")             // 0
+//         Err(_) => println("malformed")
+// ```
+pub fn decompress(src: Bytes, off: Int, len: Int, limit: Int) -> Result<Bytes, SnpError> []
+    todo("snappy-nv.snpblock.decompress")
+
+// Whether the block at `off` is well formed all the way through,
+// without writing any output.
+//
+// Walks the elements and checks every length and every copy offset
+// against the output position it would have reached.  For a caller
+// validating a file it is about to store, and for a fuzzer.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.validate(bytes.zeros(1), 0, 1)
+//         Some(_) => println("malformed")
+//         None => println("ok")
+// ```
+pub fn validate(src: Bytes, off: Int, len: Int) -> ?SnpError []
+    todo("snappy-nv.snpblock.validate")
+
+// ── Writing ──────────────────────────────────────────────────────────
+
+// The most bytes a Snappy block of `n` uncompressed bytes can take.
+//
+// `32 + n + n / 6` — the reference implementation's own bound, which
+// covers the worst case where nothing matches and every literal pays
+// its tag.  The number a caller sizes an output buffer with, so
+// `compress_into` never has to answer "not enough room" for a reason
+// the caller could not have predicted.
+//
+// ```novo
+// use snpblock
+//
+// fn main() [io]
+//     println("${snpblock.max_compressed_len(0)}")           // 32
+// ```
+pub fn max_compressed_len(n: Int) -> Int []
+    todo("snappy-nv.snpblock.max_compressed_len")
+
+// Compress `len` bytes at `off` into `dst` at `dst_off`, using the
+// caller's hash table.
+//
+// Answers the bytes written.  `dst` must have
+// `max_compressed_len(len)` bytes of room, and `table` must satisfy
+// `snpmatch.check_table`.
+//
+// THE TABLE IS THE CALLER'S, which is what keeps this package `core`
+// and what makes the encoder's one knob visible.  A bigger table finds
+// more matches and costs more memory; `snpmatch.table_slots_for` is
+// the recommendation and nothing here chooses on a caller's behalf.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+// use snpmatch
+//
+// fn main() [io]
+//     let table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+//     match snpblock.compress_into(bytes.zeros(0), 0, 0, table, bytes.zeros(64), 0)
+//         Ok(n) => println("${n}")                            // 1
+//         Err(_) => println("refused")
+// ```
+pub fn compress_into(src: Bytes, off: Int, len: Int, table: Bytes, dst: Bytes,
+                     dst_off: Int) -> Result<Int, SnpError> []
+    todo("snappy-nv.snpblock.compress_into")
+
+// Compress `len` bytes at `off`, allocating the output and the table.
+//
+// The convenience, and the one that does what `compress_into` exists
+// to avoid.  The table it allocates is `snpmatch.table_slots_for(len)`
+// slots.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.compress(bytes.from_str("aaaaaaaaaaaaaaaa"), 0, 16)
+//         Ok(out) => println("${bytes.len(out) > 0}")         // true
+//         Err(_) => println("refused")
+// ```
+pub fn compress(src: Bytes, off: Int, len: Int) -> Result<Bytes, SnpError> []
+    todo("snappy-nv.snpblock.compress")
+
+// Write only the leading varint for an uncompressed length of `n`
+// into `dst` at `off`, answering the bytes written.
+//
+// For a caller assembling a block out of parts, and for a test that
+// wants to build a malformed header on purpose.
+//
+// ```novo
+// use std.bytes
+// use snpblock
+//
+// fn main() [io]
+//     match snpblock.write_header(0, bytes.zeros(8), 0)
+//         Ok(n) => println("${n}")                            // 1
+//         Err(_) => println("no room")
+// ```
+pub fn write_header(n: Int, dst: Bytes, off: Int) -> Result<Int, SnpError> []
+    todo("snappy-nv.snpblock.write_header")

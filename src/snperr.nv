@@ -1,0 +1,172 @@
+// snperr.nv — one error type, and every arm is a way a Snappy stream
+// can be malformed or a way a caller's buffer can be too small.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE DISTINCTION THAT MATTERS IS CORRUPT VERSUS TOO SMALL.  A block
+// whose copy offset points before the start of its own output is
+// somebody's damaged file; an output buffer with less room than the
+// declared length is this program's own sizing.  A caller reports the
+// two differently — one is "that file is broken", the other is "I did
+// not give it enough room" — and `is_malformed` is the predicate.
+//
+// EVERY ARM CARRIES AN OFFSET where there is one, because a Snappy
+// block has no structure a person can look at: it is a byte stream of
+// tags, and "corrupt" with no position is a message nobody can act on.
+
+// What can go wrong reading or writing Snappy.
+//
+// The variants are prefixed because a variant is constructed by NAME
+// across the whole assembly.
+pub enum SnpError
+    // The block ended in the middle of something: a varint with its
+    // continuation bit set, a tag whose extra bytes are not there, a
+    // literal shorter than its length says.  `at` is the byte offset
+    // where the reader ran out.
+    SnpTruncated(at: Int)
+
+    // A copy element names an offset that reaches before the start of
+    // the output produced so far.  `at` is the tag's offset, `offset`
+    // the copy distance asked for, and `produced` how much output
+    // exists.
+    //
+    // THE CHECK THAT MAKES THE DECODER SAFE.  A copy reads from the
+    // output buffer at `produced - offset`; without this it reads
+    // whatever is in front of the buffer and hands it back as
+    // plaintext.
+    SnpCopyOffsetOutOfRange(at: Int, offset: Int, produced: Int)
+
+    // A copy offset of zero.  Its own arm because it is the one an
+    // encoder bug produces rather than a bit flip, and because a
+    // decoder that let it through would loop forever copying nothing.
+    SnpCopyOffsetZero(at: Int)
+
+    // The block produced a different number of bytes than its leading
+    // varint declared.  Carries both.
+    //
+    // Snappy declares its uncompressed length up front, so this is
+    // checkable at the end for free, and a mismatch means the stream
+    // is damaged in a way the per-element checks did not catch.
+    SnpLengthMismatch(declared: Int, produced: Int)
+
+    // The leading varint is longer than five bytes, or encodes a
+    // length above `snptag.SNP_BLOCK_BYTES_MOST`.
+    //
+    // A HOSTILE VARINT SAYS FOUR GIGABYTES IN FIVE BYTES, which is why
+    // `snpblock.decoded_len` is a separate call: the number is refused
+    // before it is used to size anything.
+    SnpLengthVarintBad(at: Int, got: Int)
+
+    // A caller's output buffer has less room than the block declares
+    // it needs.  Carries both numbers.
+    //
+    // NOT a corrupt file: the block is fine and this program did not
+    // give it enough room.  `decoded_len` is the call that avoids
+    // ever seeing this.
+    SnpOutputTooSmall(want: Int, have: Int)
+
+    // The encoder's hash table is smaller than
+    // `snpmatch.SNP_TABLE_SLOTS_LEAST` or is not a power of two.
+    //
+    // A power of two because the slot index is a mask; the minimum
+    // because a table too small to hold one entry per four bytes of
+    // window makes the encoder emit literals and nothing else.
+    SnpTableSizeBad(got: Int)
+
+    // A framing chunk declares a length above the format's ceiling.
+    // Carries the type byte, the declared length and the ceiling.
+    SnpChunkTooLong(kind: Int, got: Int, most: Int)
+
+    // A framing stream did not begin with the stream-identifier chunk.
+    //
+    // The format REQUIRES it first, and a reader that tolerated its
+    // absence would accept a bare block as a stream and produce
+    // nonsense from its first tag.
+    SnpMissingStreamIdentifier(kind: Int)
+
+    // A stream-identifier chunk whose payload is not the six bytes
+    // `sNaPpY`.
+    SnpBadStreamIdentifier
+
+    // A chunk of a reserved UNSKIPPABLE type, 0x02 through 0x7f.
+    //
+    // The format says a reader that meets one must stop.  Its own arm
+    // rather than a generic "corrupt", because it is not corruption —
+    // it is a stream from a future version of the format, and a
+    // caller may want to say so.
+    SnpReservedUnskippable(kind: Int)
+
+    // A chunk's masked CRC-32C does not match its payload.  Carries
+    // both values, unmasked.
+    SnpChecksumMismatch(want: Int, got: Int)
+
+// What went wrong, in words, for a caller that logs rather than
+// branches.
+//
+// `Result<_, SnpError>` requires it: SPEC § 3.4 admits a `Result`
+// error type only if it implements `Error`, so this impl is what lets
+// every function in the package name its own refusal instead of
+// returning `Result<_, Str>`.
+//
+// ```novo
+// use snperr
+//
+// fn main() [io]
+//     println(snperr.describe(SnpTruncated(17)))
+// ```
+impl Error for SnpError
+    fn message(self) -> Str
+        todo("snappy-nv.snperr.SnpError.message")
+
+// The same sentence as `message`, as a free function, for a caller
+// that has an error value rather than a `Result` to call `.message()`
+// on.
+//
+// ```novo
+// use snperr
+//
+// fn main() [io]
+//     println(snperr.describe(SnpOutputTooSmall(65536, 4096)))
+// ```
+pub fn describe(e: SnpError) -> Str []
+    todo("snappy-nv.snperr.describe")
+
+// Whether the fault is in the DATA rather than in this program.
+//
+// True for the truncation, the two copy-offset arms, the length
+// mismatch, the bad varint, the framing arms and the checksum.  False
+// for `SnpOutputTooSmall` and `SnpTableSizeBad`, which are a caller's
+// own sizing.
+//
+// The predicate a caller branches on to decide whose problem it is,
+// and the reason those two arms exist separately rather than as a
+// generic refusal.
+//
+// ```novo
+// use snperr
+//
+// fn main() [io]
+//     println("${snperr.is_malformed(SnpTruncated(17))}")            // true
+//     println("${snperr.is_malformed(SnpOutputTooSmall(64, 0))}")    // false
+// ```
+pub fn is_malformed(e: SnpError) -> Bool []
+    todo("snappy-nv.snperr.is_malformed")
+
+// The byte offset a fault was found at, where the arm carries one.
+//
+// `None` for the arms that are about a whole stream or a caller's
+// buffer rather than a position.  A Snappy block is an undifferentiated
+// run of tags, so an offset is the only thing a person debugging one
+// can act on.
+//
+// ```novo
+// use snperr
+//
+// fn main() [io]
+//     match snperr.offset_of(SnpTruncated(17))
+//         Some(at) => println("${at}")                               // 17
+//         None => println("no position")
+// ```
+pub fn offset_of(e: SnpError) -> ?Int []
+    todo("snappy-nv.snperr.offset_of")

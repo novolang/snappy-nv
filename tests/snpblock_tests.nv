@@ -1,0 +1,270 @@
+// snpblock_tests.nv — the block format, against blocks whose bytes are
+// written out here and whose meaning is the specification's.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: snappy-nv.snpblock.<fn>`.
+// That is the expected result until the bodies land.
+//
+// THE VECTORS ARE DECODE VECTORS, AND THAT IS DELIBERATE.  Snappy's
+// DECODER is fully determined by the format: a given block means one
+// thing.  Its ENCODER is not — the reference implementation's output
+// is one legal encoding among many, and asserting exact compressed
+// bytes would pin this package to a heuristic rather than to a format.
+// So every block below is written out by hand from
+// `format_description.txt` with its meaning beside it, and the
+// encoder is tested by ROUND TRIP and by its published size bound.
+//
+// Two of the blocks exist to pin the thing a port gets wrong:
+// `SNP_RUN_64` and `SNP_RUN_8` both encode a run of one repeated byte
+// as a copy whose OFFSET IS SMALLER THAN ITS LENGTH, so source and
+// destination overlap and the copy has to proceed one byte at a time.
+// A bulk move gets every other copy right and these wrong — and runs
+// are what compression is mostly made of.
+
+use std.bytes
+use std.test
+use snpblock
+use snperr
+use snpmatch
+
+// The empty block: a varint 0 and nothing else.
+const SNP_EMPTY: Str = "00"
+
+// `a`: length 1, then a one-byte inline literal.
+const SNP_A: Str = "010061"
+
+// `abc`: length 3, then a three-byte inline literal (tag 0x08).
+const SNP_ABC: Str = "0308616263"
+
+// Eight `a`s: length 8, a one-byte literal, then a COPY-1 of length 7
+// at offset 1 — tag 0x0d is kind 1, length 4 + 3, and its extra byte
+// is the offset's low eight bits.
+const SNP_RUN_8: Str = "0800610d01"
+
+// Sixty-four `a`s: length 64 (varint 0x40), a one-byte literal, then a
+// COPY-2 of length 63 at offset 1 — tag 0xfa is kind 2 with 62 in its
+// top six bits, and the offset is two little-endian bytes.
+const SNP_RUN_64: Str = "400061fa0100"
+
+// A copy that reaches before the start of its own output: one byte of
+// literal, then a copy at offset 5.  Malformed.
+const SNP_BAD_OFFSET: Str = "0200610d05"
+
+// A literal that claims three bytes and carries one.  Truncated.
+const SNP_TRUNCATED: Str = "030861"
+
+// A six-byte varint — the fifth byte still has its continuation bit
+// set, so the length field runs past the format's five-byte ceiling.
+const SNP_BAD_VARINT: Str = "ffffffffff7f"
+
+// The largest length the format admits, 2^32 - 1, in five bytes.
+const SNP_HUGE_HEADER: Str = "ffffffff0f"
+
+// The bytes of a hex string, for a test that would otherwise nest a
+// match around every assertion.
+fn hex(s: Str) -> Bytes
+    match bytes.from_hex(s)
+        Some(b) => b
+        None    => bytes.zeros(0)
+
+@test
+fn test_the_declared_length_is_answered_without_decompressing() [io]
+    test.case("the empty block declares nothing")
+    match snpblock.decoded_len(hex(SNP_EMPTY), 0)
+        Ok(n)  => test.assert_eq(n, 0)
+        Err(_) => test.assert(false)
+
+    test.case("and each of the hand-written blocks declares its own length")
+    match snpblock.decoded_len(hex(SNP_A), 0)
+        Ok(n)  => test.assert_eq(n, 1)
+        Err(_) => test.assert(false)
+    match snpblock.decoded_len(hex(SNP_ABC), 0)
+        Ok(n)  => test.assert_eq(n, 3)
+        Err(_) => test.assert(false)
+    match snpblock.decoded_len(hex(SNP_RUN_64), 0)
+        Ok(n)  => test.assert_eq(n, 64)
+        Err(_) => test.assert(false)
+
+    test.case("the header's own width is answered too")
+    match snpblock.header_bytes(hex(SNP_RUN_64), 0)
+        Ok(n)  => test.assert_eq(n, 1)
+        Err(_) => test.assert(false)
+    match snpblock.header_bytes(hex(SNP_HUGE_HEADER), 0)
+        Ok(n)  => test.assert_eq(n, 5)
+        Err(_) => test.assert(false)
+
+@test
+fn test_a_hostile_length_is_a_number_and_not_an_allocation() [io]
+    test.case("five bytes can declare four gigabytes, and saying so costs nothing")
+    // The whole reason `decoded_len` is a separate call: the number is
+    // answered and checked before anything is sized from it.
+    match snpblock.decoded_len(hex(SNP_HUGE_HEADER), 0)
+        Ok(n)  => test.assert_eq(n, 4294967295)
+        Err(_) => test.assert(false)
+
+    test.case("a caller with a budget refuses it before allocating")
+    match snpblock.decompress(hex(SNP_HUGE_HEADER), 0, 5, 65536)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(not snperr.is_malformed(e))
+
+    test.case("a varint past five bytes is malformed rather than truncated silently")
+    match snpblock.decoded_len(hex(SNP_BAD_VARINT), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+@test
+fn test_the_blocks_decode_to_what_the_format_says() [io]
+    test.case("the empty block decodes to nothing")
+    match snpblock.decompress(hex(SNP_EMPTY), 0, 1, 65536)
+        Ok(out) => test.assert_eq(bytes.len(out), 0)
+        Err(_)  => test.assert(false)
+
+    test.case("a one-byte literal")
+    match snpblock.decompress(hex(SNP_A), 0, 3, 65536)
+        Ok(out) => test.assert_eq(bytes.to_hex(out), "61")
+        Err(_)  => test.assert(false)
+
+    test.case("a three-byte literal")
+    match snpblock.decompress(hex(SNP_ABC), 0, 5, 65536)
+        Ok(out) => test.assert_eq(bytes.to_hex(out), "616263")
+        Err(_)  => test.assert(false)
+
+@test
+fn test_an_overlapping_copy_is_a_run_and_not_a_block_move() [io]
+    test.case("copy-1 of length 7 at offset 1 makes eight `a`s")
+    // Source and destination overlap: the copy reads bytes it is in
+    // the middle of writing.  A bulk move produces one `a` and seven
+    // bytes of whatever was in the buffer.
+    match snpblock.decompress(hex(SNP_RUN_8), 0, 5, 65536)
+        Ok(out) => test.assert_eq(bytes.to_hex(out), "6161616161616161")
+        Err(_)  => test.assert(false)
+
+    test.case("copy-2 of length 63 at offset 1 makes sixty-four")
+    match snpblock.decompress(hex(SNP_RUN_64), 0, 6, 65536)
+        Ok(out) =>
+            test.assert_eq(bytes.len(out), 64)
+            test.assert_eq(bytes.to_hex(bytes.slice(out, 0, 4)), "61616161")
+            test.assert_eq(bytes.to_hex(bytes.slice(out, 60, 64)), "61616161")
+        Err(_)  => test.assert(false)
+
+@test
+fn test_the_decoder_cannot_overrun_the_callers_buffer() [io]
+    test.case("a block declaring more than the destination holds is refused first")
+    match snpblock.decompress_into(hex(SNP_RUN_64), 0, 6, bytes.zeros(16), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(not snperr.is_malformed(e))
+
+    test.case("and at exactly the declared length it fits")
+    match snpblock.decompress_into(hex(SNP_RUN_64), 0, 6, bytes.zeros(64), 0)
+        Ok(n)  => test.assert_eq(n, 64)
+        Err(_) => test.assert(false)
+
+    test.case("an offset into the destination is honoured")
+    match snpblock.decompress_into(hex(SNP_ABC), 0, 5, bytes.zeros(16), 8)
+        Ok(n)  => test.assert_eq(n, 3)
+        Err(_) => test.assert(false)
+
+@test
+fn test_malformed_blocks_are_refused_by_name() [io]
+    test.case("a copy reaching before the start of its own output")
+    match snpblock.decompress(hex(SNP_BAD_OFFSET), 0, 5, 65536)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("a literal shorter than its length says")
+    match snpblock.decompress(hex(SNP_TRUNCATED), 0, 3, 65536)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("`validate` finds the same faults without writing any output")
+    match snpblock.validate(hex(SNP_BAD_OFFSET), 0, 5)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.assert(false)
+    match snpblock.validate(hex(SNP_TRUNCATED), 0, 3)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("and passes the blocks that are well formed")
+    match snpblock.validate(hex(SNP_RUN_64), 0, 6)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a fault carries the offset it was found at")
+    match snpblock.validate(hex(SNP_TRUNCATED), 0, 3)
+        Some(e) =>
+            match snperr.offset_of(e)
+                Some(at) => test.assert(at >= 0)
+                None     => test.assert(false)
+        None    => test.assert(false)
+
+@test
+fn test_the_encoder_round_trips_rather_than_matching_a_heuristic() [io]
+    test.case("the size bound is the reference's 32 + n + n/6")
+    // The number a caller sizes an output buffer with, so
+    // `compress_into` never refuses for a reason the caller could not
+    // have predicted.
+    test.assert_eq(snpblock.max_compressed_len(0), 32)
+    test.assert_eq(snpblock.max_compressed_len(6), 39)
+    test.assert(snpblock.max_compressed_len(65536) > 65536)
+
+    test.case("a run compresses and decompresses back to itself")
+    // Round trip, not exact bytes: the reference's output is one legal
+    // encoding among many, and pinning it here would pin this package
+    // to a heuristic instead of to a format.
+    let run = bytes.zeros(1024)
+    match snpblock.compress(run, 0, 1024)
+        Ok(packed) =>
+            test.assert(bytes.len(packed) < 1024)
+            match snpblock.decompress(packed, 0, bytes.len(packed), 65536)
+                Ok(back) => test.assert_eq(bytes.to_hex(back), bytes.to_hex(run))
+                Err(_)   => test.assert(false)
+        Err(_)     => test.assert(false)
+
+    test.case("and whatever the encoder emits, `validate` accepts it")
+    match snpblock.compress(bytes.from_str("abcabcabcabcabcabc"), 0, 18)
+        Ok(packed) =>
+            match snpblock.validate(packed, 0, bytes.len(packed))
+                Some(_) => test.assert(false)
+                None    => test.assert(true)
+        Err(_)     => test.assert(false)
+
+    test.case("compressing into a caller's buffer and table answers the length")
+    let table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    let dst = bytes.zeros(snpblock.max_compressed_len(16))
+    match snpblock.compress_into(bytes.zeros(16), 0, 16, table, dst, 0)
+        Ok(n)  => test.assert(n > 0)
+        Err(_) => test.assert(false)
+
+    test.case("a header can be written on its own, for a caller assembling a block")
+    match snpblock.write_header(64, bytes.zeros(8), 0)
+        Ok(n)  => test.assert_eq(n, 1)
+        Err(_) => test.assert(false)
+    match snpblock.write_header(16384, bytes.zeros(8), 0)
+        Ok(n)  => test.assert_eq(n, 3)
+        Err(_) => test.assert(false)
+
+@test
+fn test_the_pair_parquet_nv_asks_for() [io]
+    test.case("parquet's PqDecompressor is a size function and a decompress function")
+    // `pqcomp.PqDecompressor` holds `sized_by: fn(Bytes, Int, Int) ->
+    // Int` and `run: fn(Bytes, Int, Int) -> Bytes`, two NAMED
+    // functions, and its comment says why the first exists: "a caller
+    // that could only decompress would have to allocate on a size a
+    // file declared."  `decoded_len` and `decompress` are that pair.
+    let page = hex(SNP_RUN_64)
+    match snpblock.decoded_len(page, 0)
+        Ok(size) =>
+            test.assert_eq(size, 64)
+            match snpblock.decompress(page, 0, bytes.len(page), size)
+                Ok(out) => test.assert_eq(bytes.len(out), size)
+                Err(_)  => test.assert(false)
+        Err(_)   => test.assert(false)
+
+    test.case("and a page header's declared size can be checked against the block's")
+    // Parquet stores the uncompressed size in its page header AND
+    // Snappy stores it in the block.  A file where they disagree is a
+    // file to refuse, and a reader can only notice because both
+    // numbers are available before anything is decompressed.
+    match snpblock.decoded_len(hex(SNP_RUN_8), 0)
+        Ok(size) => test.assert(size != 64)
+        Err(_)   => test.assert(false)

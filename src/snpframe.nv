@@ -1,0 +1,443 @@
+// snpframe.nv — the framing format: a feed-and-drain reader and a
+// writer, over the caller's buffers, with CRC-32C from crc-nv.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE BLOCK FORMAT AND THE FRAMING FORMAT ARE TWO FORMATS, and
+// conflating them is how a program produces bytes nobody can read.  A
+// bare Snappy block has no magic, no checksum and no chunking; a
+// framed stream is a sequence of length-prefixed chunks that begins
+// with a stream identifier and checksums everything.  Parquet stores
+// BARE BLOCKS per page; `snzip`, Hadoop's `.snappy` files and most
+// command-line tools write FRAMES.  A reader handed the wrong one
+// fails on byte zero, which is at least loud.
+//
+// THE CHECKSUM IS MASKED, and the mask is not decoration.  A framed
+// chunk carries a CRC-32C of its UNCOMPRESSED payload, rotated and
+// offset:
+//
+//     masked = ((crc >> 15) | (crc << 17)) + 0xa282ead8
+//
+// The format's specification gives the reason: the checksum bytes
+// travel next to the data, and an unmasked CRC of data would be
+// confusable with a CRC of a CRC — so the mask makes the two
+// unmistakable.  `mask_crc` and `unmask_crc` are published because a
+// reader comparing against `crc32c` output will otherwise find a
+// mismatch that is not a mismatch.
+//
+// **CRC-32C IS NOT A MISSING ROW.**  crc-nv 0.1.4 publishes
+// `crc.crc32c()` by name, with the Castagnoli polynomial reflected and
+// its check value asserted, so this module is a bridge and not a
+// fifth copy of a CRC table.  It is the only module here that names
+// crc-nv, which is why a device decompressing a bare block links no
+// CRC at all.
+//
+// THE READER DRAINS EVENTS AND NEVER THE PAYLOAD.  `feed` answers the
+// chunks it completed as `SnpChunk` values holding OFFSETS into the
+// caller's own buffer, not copies: a 64 KiB chunk stays where it
+// landed, and a caller that wants it decompressed calls
+// `snpblock.decompress_into` with the range.  That is what makes a
+// frame reader usable on a file bigger than memory.
+
+// ── The format's numbers ─────────────────────────────────────────────
+
+// The stream identifier chunk's type byte: 0xff.
+pub const SNP_CHUNK_STREAM_IDENTIFIER = 0xff
+
+// A compressed data chunk: 0x00.
+pub const SNP_CHUNK_COMPRESSED = 0x00
+
+// An uncompressed data chunk: 0x01.
+//
+// A writer emits one when compression did not pay, which is a decision
+// `should_store` makes and which the format expects to be common for
+// already-compressed input.
+pub const SNP_CHUNK_UNCOMPRESSED = 0x01
+
+// A padding chunk: 0xfe.  Skipped, contents ignored.
+pub const SNP_CHUNK_PADDING = 0xfe
+
+// The lowest reserved UNSKIPPABLE type: 0x02.  A reader that meets one
+// must stop.
+pub const SNP_CHUNK_RESERVED_UNSKIPPABLE_LEAST = 0x02
+
+// The highest reserved unskippable type: 0x7f.
+pub const SNP_CHUNK_RESERVED_UNSKIPPABLE_MOST = 0x7f
+
+// The lowest reserved SKIPPABLE type: 0x80.  A reader skips it by its
+// declared length.
+pub const SNP_CHUNK_RESERVED_SKIPPABLE_LEAST = 0x80
+
+// The highest reserved skippable type: 0xfd.
+pub const SNP_CHUNK_RESERVED_SKIPPABLE_MOST = 0xfd
+
+// A chunk header: one type byte and three little-endian length bytes.
+pub const SNP_CHUNK_HEADER_BYTES = 4
+
+// The stream identifier's payload: the six bytes `sNaPpY`.
+pub const SNP_STREAM_IDENTIFIER_BYTES = 6
+
+// The most uncompressed bytes one data chunk may carry: 65536.
+//
+// The format's own ceiling, and the reason a framed stream is
+// resumable: a reader needs at most this much plus a header in hand.
+pub const SNP_CHUNK_UNCOMPRESSED_BYTES_MOST = 65536
+
+// The most bytes a chunk's length field can declare: 2^24 - 1.
+pub const SNP_CHUNK_BYTES_MOST = 16777215
+
+// The masking constant the format applies after the rotation:
+// 0xa282ead8.
+pub const SNP_CRC_MASK_DELTA = 2726488792
+
+// ── The checksum ─────────────────────────────────────────────────────
+
+// The masked form of a CRC-32C: `((crc >> 15) | (crc << 17)) + delta`,
+// modulo 2^32.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.mask_crc(0)}")                     // 2726488792
+// ```
+pub fn mask_crc(crc: Int) -> Int []
+    todo("snappy-nv.snpframe.mask_crc")
+
+// The inverse of `mask_crc`.
+//
+// Published because a reader that compares a stored value against
+// `crc.crc32c().checksum(payload)` directly will find a mismatch that
+// is not one, and the fix is one of these two functions.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.unmask_crc(snpframe.mask_crc(12345))}")    // 12345
+// ```
+pub fn unmask_crc(masked: Int) -> Int []
+    todo("snappy-nv.snpframe.unmask_crc")
+
+// The masked CRC-32C of `n` bytes at `off`, which is what a chunk
+// stores.
+//
+// The bridge to crc-nv, and the only place in the package that names
+// it.  Always over the UNCOMPRESSED bytes, whichever chunk type they
+// end up in — a reader that checksummed the compressed payload of a
+// compressed chunk would find a mismatch on every valid file.
+//
+// ```novo
+// use std.bytes
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.chunk_crc(bytes.zeros(4), 0, 4) != 0}")    // true
+// ```
+pub fn chunk_crc(src: Bytes, off: Int, n: Int) -> Int []
+    todo("snappy-nv.snpframe.chunk_crc")
+
+// ── A chunk the reader drained ───────────────────────────────────────
+
+// One complete chunk, as a range of the caller's own buffer.
+//
+// OFFSETS AND NOT A COPY.  A 64 KiB payload stays where the caller put
+// it; this says where it is and what it means.  A caller that wants
+// the bytes decompressed passes `payload_at` and `payload_len` to
+// `snpblock.decompress_into`.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.chunk_kind(snpframe.chunk(0xff, 0, 6, 0))}")
+// ```
+pub struct SnpChunk
+    // The type byte: one of the `SNP_CHUNK_*` values, or a reserved
+    // one this reader skipped.
+    kind: Int
+    // Where the payload starts in the buffer the caller fed.  For a
+    // data chunk this is AFTER the four checksum bytes.
+    payload_at: Int
+    // How many bytes of payload there are.
+    payload_len: Int
+    // The chunk's stored checksum, UNMASKED, for a data chunk; zero
+    // for every other kind.
+    crc: Int
+
+// A chunk value, for a caller assembling one by hand and for tests.
+pub fn chunk(kind: Int, payload_at: Int, payload_len: Int, crc: Int) -> SnpChunk []
+    todo("snappy-nv.snpframe.chunk")
+
+// The chunk's type byte.
+pub fn chunk_kind(c: SnpChunk) -> Int []
+    todo("snappy-nv.snpframe.chunk_kind")
+
+// Where the payload starts in the caller's buffer.
+pub fn payload_at(c: SnpChunk) -> Int []
+    todo("snappy-nv.snpframe.payload_at")
+
+// How many bytes of payload there are.
+pub fn payload_len(c: SnpChunk) -> Int []
+    todo("snappy-nv.snpframe.payload_len")
+
+// The stored checksum, unmasked.
+pub fn chunk_crc_of(c: SnpChunk) -> Int []
+    todo("snappy-nv.snpframe.chunk_crc_of")
+
+// Whether this chunk's payload is a Snappy block rather than raw
+// bytes.
+//
+// True for `SNP_CHUNK_COMPRESSED` alone.  The predicate a caller
+// branches on before deciding whether to call `snpblock`.
+pub fn is_compressed(c: SnpChunk) -> Bool []
+    todo("snappy-nv.snpframe.is_compressed")
+
+// Whether this chunk carries data at all, as opposed to being a stream
+// identifier, padding or a skipped reserved type.
+pub fn is_data(c: SnpChunk) -> Bool []
+    todo("snappy-nv.snpframe.is_data")
+
+// What a reader must do with a chunk of type `kind`: 0 to read it, 1
+// to skip it, 2 to stop.
+//
+// The format's whole extensibility rule in one function: 0x00 and 0x01
+// are data, 0xff is the stream identifier, 0xfe and 0x80..0xfd are
+// skipped, and 0x02..0x7f mean this stream is from a newer version and
+// the reader must stop.  Published so a caller can answer "why did
+// that file stop" without reading the specification.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.disposition(0x03)}")               // 2
+// ```
+pub fn disposition(kind: Int) -> Int []
+    todo("snappy-nv.snpframe.disposition")
+
+// ── The reader ───────────────────────────────────────────────────────
+
+// A framed-stream reader, between chunks.
+//
+// Holds the bytes of a partial chunk that a feed did not complete, the
+// header it is part-way through, and whether the stream identifier has
+// been seen.
+pub struct SnpReader
+    // Bytes carried over from the last feed: at most a header plus a
+    // chunk.
+    tail: Bytes
+    // Whether the stream identifier has been read.  A data chunk
+    // before it is `SnpMissingStreamIdentifier`.
+    started: Bool
+    // The first fault found, if any.  `feed` stops producing chunks
+    // once this is set; `error` is how a caller reads it.
+    fault: ?SnpError
+    // Whether every chunk seen so far had a matching checksum.  A
+    // caller that has turned checking off still gets the answer.
+    verify: Bool
+
+// A fresh reader, with checksum verification on.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.is_started(snpframe.reader())}")   // false
+// ```
+pub fn reader() -> SnpReader []
+    todo("snappy-nv.snpframe.reader")
+
+// The same reader with checksum verification off.
+//
+// A DECISION A CALLER HAS TO MAKE ON PURPOSE, which is why it is not a
+// flag on `reader()`.  Verification costs a pass over every byte; a
+// caller reading from a medium that already checksums — a filesystem
+// with its own integrity, a TLS connection — may not want to pay
+// twice, and a caller reading a file off a disk very much does.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.verifies(snpframe.without_verify(snpframe.reader()))}")   // false
+// ```
+pub fn without_verify(r: SnpReader) -> SnpReader []
+    todo("snappy-nv.snpframe.without_verify")
+
+// Whether this reader checks checksums.
+pub fn verifies(r: SnpReader) -> Bool []
+    todo("snappy-nv.snpframe.verifies")
+
+// Whether the stream identifier has been seen.
+pub fn is_started(r: SnpReader) -> Bool []
+    todo("snappy-nv.snpframe.is_started")
+
+// The first fault this reader found, if any.
+//
+// A reader holds its fault rather than making `feed` fallible, which
+// is csv-nv's shape and is what lets a caller pump a whole stream and
+// ask once at the end.
+pub fn error(r: SnpReader) -> ?SnpError []
+    todo("snappy-nv.snpframe.error")
+
+// Feed a chunk of the stream; drain the chunks it completed.
+//
+// The chunks' ranges point into `src`, so a caller must not reuse the
+// buffer before it has used them.  Bytes that did not complete a chunk
+// are carried in the reader.
+//
+// ```novo
+// use std.bytes
+// use std.list
+// use snpframe
+//
+// fn main() [io]
+//     let (r, cs) = snpframe.feed(snpframe.reader(), bytes.zeros(0))
+//     println("${list.len(cs)}")                             // 0
+// ```
+pub fn feed(r: SnpReader, src: Bytes) -> (SnpReader, [SnpChunk]) []
+    todo("snappy-nv.snpframe.feed")
+
+// End of stream: answer the fault, if the reader is holding one or the
+// stream ended part-way through a chunk.
+//
+// A truncated final chunk IS a fault — the length was declared, so the
+// missing bytes are missing rather than absent.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     match snpframe.finish(snpframe.reader())
+//         Some(_) => println("truncated")
+//         None => println("clean end")
+// ```
+pub fn finish(r: SnpReader) -> ?SnpError []
+    todo("snappy-nv.snpframe.finish")
+
+// ── The writer ───────────────────────────────────────────────────────
+
+// A framed-stream writer.
+//
+// Holds whether the stream identifier has been emitted and the
+// encoder's table, so a caller writes a whole file with one
+// allocation.
+pub struct SnpWriter
+    // Whether the stream identifier has been written.
+    started: Bool
+    // The encoder's hash table, the caller's from the start.
+    table: Bytes
+    // Bytes of uncompressed input per data chunk: at most
+    // `SNP_CHUNK_UNCOMPRESSED_BYTES_MOST`.
+    chunk_bytes: Int
+
+// A writer over a caller's table, at the format's largest chunk size.
+//
+// ```novo
+// use std.bytes
+// use snpframe
+// use snpmatch
+//
+// fn main() [io]
+//     let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+//     println("${snpframe.chunk_bytes(snpframe.writer(t))}")
+// ```
+pub fn writer(table: Bytes) -> SnpWriter []
+    todo("snappy-nv.snpframe.writer")
+
+// The same writer at a smaller chunk size.
+//
+// Smaller chunks cost more headers and checksums and make a stream
+// recoverable in smaller pieces; the format's ceiling is the default
+// because that is what every other implementation writes.
+pub fn with_chunk_bytes(w: SnpWriter, n: Int) -> SnpWriter []
+    todo("snappy-nv.snpframe.with_chunk_bytes")
+
+// Bytes of input this writer puts in one data chunk.
+pub fn chunk_bytes(w: SnpWriter) -> Int []
+    todo("snappy-nv.snpframe.chunk_bytes")
+
+// Whether the stream identifier has been written.
+pub fn writer_started(w: SnpWriter) -> Bool []
+    todo("snappy-nv.snpframe.writer_started")
+
+// The most bytes writing `n` bytes of input can produce.
+//
+// Header, checksums and worst-case block expansion for every chunk
+// `n` bytes will fill.  The number a caller sizes an output buffer
+// with.
+//
+// ```novo
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.max_framed_len(0) >= 10}")         // true
+// ```
+pub fn max_framed_len(n: Int) -> Int []
+    todo("snappy-nv.snpframe.max_framed_len")
+
+// Write the stream identifier into `dst` at `off`, answering the
+// writer and the bytes written.
+//
+// Called by `write` on its first chunk; published because a caller
+// assembling a stream out of pieces — concatenating two files, or
+// resuming — needs to emit it exactly once and needs to be able to
+// choose when.
+//
+// ```novo
+// use std.bytes
+// use snpframe
+// use snpmatch
+//
+// fn main() [io]
+//     let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+//     match snpframe.write_stream_identifier(snpframe.writer(t), bytes.zeros(16), 0)
+//         Ok((w, n)) => println("${n}")                      // 10
+//         Err(_) => println("no room")
+// ```
+pub fn write_stream_identifier(w: SnpWriter, dst: Bytes,
+                               off: Int) -> Result<(SnpWriter, Int), SnpError> []
+    todo("snappy-nv.snpframe.write_stream_identifier")
+
+// Whether `n` bytes at `off` should be stored rather than compressed.
+//
+// The rule the format expects and the reference applies: if the
+// compressed form is not smaller than the input, emit an uncompressed
+// chunk.  Published because it is the one place a writer's output
+// depends on a judgement, and a caller compressing already-compressed
+// data should be able to see it rather than wonder why their file grew.
+//
+// ```novo
+// use std.bytes
+// use snpframe
+//
+// fn main() [io]
+//     println("${snpframe.should_store(bytes.zeros(16), 0, 16, 20)}")   // true
+// ```
+pub fn should_store(src: Bytes, off: Int, n: Int, compressed_len: Int) -> Bool []
+    todo("snappy-nv.snpframe.should_store")
+
+// Write `n` bytes at `off` as one or more data chunks into `dst`.
+//
+// Answers the writer and the bytes written.  Emits the stream
+// identifier first if it has not been.  Splits input larger than
+// `chunk_bytes` across chunks, and chooses compressed or uncompressed
+// per chunk by `should_store`.
+//
+// ```novo
+// use std.bytes
+// use snpframe
+// use snpmatch
+//
+// fn main() [io]
+//     let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+//     let out = bytes.zeros(snpframe.max_framed_len(16))
+//     match snpframe.write(snpframe.writer(t), bytes.zeros(16), 0, 16, out, 0)
+//         Ok((w, n)) => println("${n > 0}")                  // true
+//         Err(_) => println("no room")
+// ```
+pub fn write(w: SnpWriter, src: Bytes, off: Int, n: Int, dst: Bytes,
+             dst_off: Int) -> Result<(SnpWriter, Int), SnpError> []
+    todo("snappy-nv.snpframe.write")

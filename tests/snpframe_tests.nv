@@ -1,0 +1,246 @@
+// snpframe_tests.nv — the framing format: its chunk types, its masked
+// checksum, and a reader that hands back ranges rather than copies.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: snappy-nv.snpframe.<fn>`.
+// That is the expected result until the bodies land.
+//
+// THE BYTES BELOW ARE THE FRAMING FORMAT'S, written out by hand from
+// `framing_format.txt` in `google/snappy` with their meaning beside
+// them.  A chunk is one type byte and three little-endian length
+// bytes; a stream begins with `ff 06 00 00 73 4e 61 50 70 59`, which
+// is type 0xff, length six, and the six bytes `sNaPpY`.
+
+use std.bytes
+use std.list
+use std.test
+use snperr
+use snpframe
+use snpmatch
+
+// The stream identifier chunk, in full.
+const SNP_STREAM_ID: Str = "ff060000734e61507059"
+
+// A stream identifier whose payload is six bytes of something else.
+const SNP_BAD_STREAM_ID: Str = "ff060000000000000000"
+
+// A data chunk before any stream identifier: type 0x00, length 4.
+const SNP_DATA_FIRST: Str = "00040000deadbeef"
+
+// A reserved unskippable chunk, type 0x03, length 0, after a stream
+// identifier.
+const SNP_RESERVED: Str = "ff060000734e6150705903000000"
+
+// The bytes of a hex string, for a test that would otherwise nest a
+// match around every assertion.
+fn hex(s: Str) -> Bytes
+    match bytes.from_hex(s)
+        Some(b) => b
+        None    => bytes.zeros(0)
+
+@test
+fn test_the_chunk_types_are_the_formats() [io]
+    test.case("the four types a reader acts on")
+    test.assert_eq(snpframe.SNP_CHUNK_STREAM_IDENTIFIER, 0xff)
+    test.assert_eq(snpframe.SNP_CHUNK_COMPRESSED, 0x00)
+    test.assert_eq(snpframe.SNP_CHUNK_UNCOMPRESSED, 0x01)
+    test.assert_eq(snpframe.SNP_CHUNK_PADDING, 0xfe)
+
+    test.case("and the two reserved ranges, which differ in what a reader must do")
+    test.assert_eq(snpframe.SNP_CHUNK_RESERVED_UNSKIPPABLE_LEAST, 0x02)
+    test.assert_eq(snpframe.SNP_CHUNK_RESERVED_UNSKIPPABLE_MOST, 0x7f)
+    test.assert_eq(snpframe.SNP_CHUNK_RESERVED_SKIPPABLE_LEAST, 0x80)
+    test.assert_eq(snpframe.SNP_CHUNK_RESERVED_SKIPPABLE_MOST, 0xfd)
+
+    test.case("a header is four bytes and a data chunk holds at most 64 KiB")
+    test.assert_eq(snpframe.SNP_CHUNK_HEADER_BYTES, 4)
+    test.assert_eq(snpframe.SNP_STREAM_IDENTIFIER_BYTES, 6)
+    test.assert_eq(snpframe.SNP_CHUNK_UNCOMPRESSED_BYTES_MOST, 65536)
+    test.assert_eq(snpframe.SNP_CHUNK_BYTES_MOST, 16777215)
+
+@test
+fn test_the_disposition_rule_is_the_formats_extensibility() [io]
+    test.case("data and the stream identifier are read")
+    test.assert_eq(snpframe.disposition(0x00), 0)
+    test.assert_eq(snpframe.disposition(0x01), 0)
+    test.assert_eq(snpframe.disposition(0xff), 0)
+
+    test.case("padding and the high reserved range are skipped")
+    test.assert_eq(snpframe.disposition(0xfe), 1)
+    test.assert_eq(snpframe.disposition(0x80), 1)
+    test.assert_eq(snpframe.disposition(0xfd), 1)
+
+    test.case("and 0x02 through 0x7f mean STOP, because the stream is newer than this reader")
+    // Not corruption: a stream from a future version of the format.  A
+    // reader that skipped one would produce output missing whatever
+    // the new chunk carried and say nothing.
+    test.assert_eq(snpframe.disposition(0x02), 2)
+    test.assert_eq(snpframe.disposition(0x03), 2)
+    test.assert_eq(snpframe.disposition(0x7f), 2)
+
+@test
+fn test_the_checksum_is_masked_and_the_mask_is_reversible() [io]
+    test.case("the masking constant is the format's 0xa282ead8")
+    test.assert_eq(snpframe.SNP_CRC_MASK_DELTA, 0xa282ead8)
+    test.assert_eq(snpframe.mask_crc(0), 0xa282ead8)
+
+    test.case("mask and unmask are inverse")
+    test.assert_eq(snpframe.unmask_crc(snpframe.mask_crc(0)), 0)
+    test.assert_eq(snpframe.unmask_crc(snpframe.mask_crc(12345)), 12345)
+    test.assert_eq(snpframe.unmask_crc(snpframe.mask_crc(0xffffffff)), 0xffffffff)
+
+    test.case("a masked value is not the CRC, which is why both are published")
+    // A reader comparing a stored value against `crc.crc32c()` output
+    // directly finds a mismatch that is not a mismatch.
+    test.assert(snpframe.mask_crc(12345) != 12345)
+
+    test.case("the stored checksum is over the UNCOMPRESSED bytes")
+    // Whichever chunk type they end up in.  A reader that checksummed
+    // a compressed chunk's payload would fail on every valid file.
+    let raw = bytes.from_str("hello")
+    test.assert_eq(snpframe.chunk_crc(raw, 0, 5), snpframe.chunk_crc(raw, 0, 5))
+    test.assert(snpframe.chunk_crc(raw, 0, 5) != snpframe.chunk_crc(raw, 0, 4))
+
+@test
+fn test_a_chunk_is_a_range_and_not_a_copy() [io]
+    test.case("a chunk value carries where its payload is, not the payload")
+    // A 64 KiB payload stays where the caller put it; this says where.
+    let c = snpframe.chunk(snpframe.SNP_CHUNK_COMPRESSED, 8, 4096, 12345)
+    test.assert_eq(snpframe.chunk_kind(c), snpframe.SNP_CHUNK_COMPRESSED)
+    test.assert_eq(snpframe.payload_at(c), 8)
+    test.assert_eq(snpframe.payload_len(c), 4096)
+    test.assert_eq(snpframe.chunk_crc_of(c), 12345)
+
+    test.case("and says whether its payload is a Snappy block or raw bytes")
+    test.assert(snpframe.is_compressed(c))
+    test.assert(snpframe.is_data(c))
+    let u = snpframe.chunk(snpframe.SNP_CHUNK_UNCOMPRESSED, 8, 4096, 12345)
+    test.assert(not snpframe.is_compressed(u))
+    test.assert(snpframe.is_data(u))
+    let s = snpframe.chunk(snpframe.SNP_CHUNK_STREAM_IDENTIFIER, 4, 6, 0)
+    test.assert(not snpframe.is_data(s))
+
+@test
+fn test_the_reader_starts_at_the_stream_identifier() [io]
+    test.case("a fresh reader has seen nothing and verifies by default")
+    let r = snpframe.reader()
+    test.assert(not snpframe.is_started(r))
+    test.assert(snpframe.verifies(r))
+    match snpframe.error(r)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("turning verification off is a separate call, so it is a decision")
+    test.assert(not snpframe.verifies(snpframe.without_verify(snpframe.reader())))
+
+    test.case("feeding the stream identifier starts the reader")
+    let (started, cs) = snpframe.feed(snpframe.reader(), hex(SNP_STREAM_ID))
+    test.assert(snpframe.is_started(started))
+    test.assert_eq(list.len(cs), 1)
+
+    test.case("a data chunk before it is refused by name")
+    // A reader that tolerated its absence would accept a bare block as
+    // a stream and produce nonsense from its first tag.
+    let (bad, _) = snpframe.feed(snpframe.reader(), hex(SNP_DATA_FIRST))
+    match snpframe.error(bad)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.assert(false)
+
+    test.case("and a stream identifier with the wrong payload is refused")
+    let (wrong, _) = snpframe.feed(snpframe.reader(), hex(SNP_BAD_STREAM_ID))
+    match snpframe.error(wrong)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+@test
+fn test_a_reserved_unskippable_chunk_stops_the_reader() [io]
+    test.case("type 0x03 after a good start is a fault and not a skip")
+    let (r, _) = snpframe.feed(snpframe.reader(), hex(SNP_RESERVED))
+    match snpframe.error(r)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.assert(false)
+
+@test
+fn test_feeding_in_pieces_is_invisible() [io]
+    test.case("the stream identifier split across two feeds still starts the reader")
+    let whole = hex(SNP_STREAM_ID)
+    let (half, first) = snpframe.feed(snpframe.reader(), bytes.slice(whole, 0, 3))
+    test.assert_eq(list.len(first), 0)
+    test.assert(not snpframe.is_started(half))
+    let (rest, second) = snpframe.feed(half, bytes.slice(whole, 3, 10))
+    test.assert_eq(list.len(second), 1)
+    test.assert(snpframe.is_started(rest))
+
+    test.case("and a stream that ends mid-chunk is a fault at finish")
+    // The length was declared, so the missing bytes are missing rather
+    // than absent.
+    let (cut, _) = snpframe.feed(snpframe.reader(), bytes.slice(whole, 0, 6))
+    match snpframe.finish(cut)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("a clean end is not")
+    match snpframe.finish(rest)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+@test
+fn test_the_writer_emits_the_identifier_once() [io]
+    test.case("a fresh writer has not started and uses the format's chunk size")
+    let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    let w = snpframe.writer(t)
+    test.assert(not snpframe.writer_started(w))
+    test.assert_eq(snpframe.chunk_bytes(w), snpframe.SNP_CHUNK_UNCOMPRESSED_BYTES_MOST)
+
+    test.case("a smaller chunk size makes a stream recoverable in smaller pieces")
+    test.assert_eq(snpframe.chunk_bytes(snpframe.with_chunk_bytes(w, 4096)), 4096)
+
+    test.case("the identifier is ten bytes and marks the writer started")
+    match snpframe.write_stream_identifier(w, bytes.zeros(16), 0)
+        Ok((w2, n)) =>
+            test.assert_eq(n, 10)
+            test.assert(snpframe.writer_started(w2))
+        Err(_)      => test.assert(false)
+
+    test.case("and the output bound covers the header, the checksums and the worst case")
+    test.assert(snpframe.max_framed_len(0) >= 10)
+    test.assert(snpframe.max_framed_len(65536) > 65536)
+
+@test
+fn test_the_writer_stores_rather_than_growing_a_file() [io]
+    test.case("when compression does not pay, an uncompressed chunk is emitted")
+    // The rule the format expects, published because a caller
+    // compressing already-compressed data should be able to see it
+    // rather than wonder why their file grew.
+    test.assert(snpframe.should_store(bytes.zeros(16), 0, 16, 20))
+    test.assert(snpframe.should_store(bytes.zeros(16), 0, 16, 16))
+    test.assert(not snpframe.should_store(bytes.zeros(16), 0, 16, 8))
+
+    test.case("writing produces bytes and carries the writer forward")
+    let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    let out = bytes.zeros(snpframe.max_framed_len(64))
+    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, out, 0)
+        Ok((w, n)) =>
+            test.assert(n > 10)
+            test.assert(snpframe.writer_started(w))
+        Err(_)     => test.assert(false)
+
+    test.case("and a destination with no room is refused rather than truncated")
+    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, bytes.zeros(4), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert(not snperr.is_malformed(e))
+
+@test
+fn test_a_written_stream_reads_back() [io]
+    test.case("what the writer emits, the reader accepts")
+    let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    let out = bytes.zeros(snpframe.max_framed_len(64))
+    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, out, 0)
+        Ok((_, n)) =>
+            let (r, cs) = snpframe.feed(snpframe.reader(), bytes.slice(out, 0, n))
+            test.assert(snpframe.is_started(r))
+            test.assert(list.len(cs) >= 2)
+            match snpframe.finish(r)
+                Some(_) => test.assert(false)
+                None    => test.assert(true)
+        Err(_)     => test.assert(false)

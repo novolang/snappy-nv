@@ -1,0 +1,237 @@
+// snpmatch.nv — the encoder's matcher: the reference implementation's
+// hash table, over a table the CALLER sizes.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE TABLE IS SNAPPY'S ONE KNOB AND IT IS PUBLIC.  The encoder keeps
+// a hash table from four input bytes to the position they were last
+// seen at; a bigger table finds more matches and costs more memory,
+// and that trade is the only compression setting Snappy has — there is
+// no level, no window size and no strategy.  A `core` package cannot
+// allocate it, which turns out to be the right shape anyway: the
+// caller sees the cost and can reuse one table across a whole file.
+//
+// A TABLE IS `Bytes`, holding little-endian 32-bit positions, because
+// that is a buffer a caller already knows how to make and reuse.  It
+// is NOT `[Int]`: a list of boxed integers for something the encoder
+// touches once per input byte would put an allocation in the inner
+// loop of a compressor.
+//
+// THE SLOT COUNT IS A POWER OF TWO because the index is a MASK: the
+// hash is a multiply and a shift, and masking is what keeps the index
+// in range without a division in the hot loop.  `check_table` refuses
+// anything else rather than rounding silently, because a caller who
+// asked for 1000 slots and got 512 has a compressor that is quietly
+// worse than they think.
+//
+// WHY THIS IS A SEPARATE MODULE FROM `snpblock`.  A matcher is a thing
+// a reader can review on its own — it decides output SIZE and nothing
+// about correctness, since any match it finds or misses still decodes
+// to the same bytes.  Keeping it apart is what lets that be said
+// plainly, and it is what lets a caller who wants a different
+// heuristic write one against the same table.
+
+// ── Sizes ────────────────────────────────────────────────────────────
+
+// Bytes per table slot: four, a little-endian 32-bit position.
+pub const SNP_TABLE_SLOT_BYTES = 4
+
+// The fewest slots a table may have: 256.
+//
+// Below this the encoder spends its time evicting and emits literals
+// for input it could have matched, which looks like Snappy being bad
+// at compression rather than like a table being too small.
+pub const SNP_TABLE_SLOTS_LEAST = 256
+
+// The most slots the reference implementation uses: 16384.
+//
+// Bigger tables stop paying: Snappy's window is bounded by what a copy
+// offset can address and its whole design point is speed.  A caller
+// may pass more; `table_slots_for` will not choose more.
+pub const SNP_TABLE_SLOTS_MOST = 16384
+
+// The bytes of input a match must cover to be worth emitting: four.
+//
+// The hash is over four bytes, and a three-byte copy costs at least
+// two bytes of tag to save three — which is not worth the
+// indirection and is why the reference does not look for one.
+pub const SNP_MATCH_BYTES_LEAST = 4
+
+// ── Sizing a table ───────────────────────────────────────────────────
+
+// The slot count the reference implementation would pick for an input
+// of `n` bytes: the smallest power of two at least `n`, clamped to
+// `SNP_TABLE_SLOTS_LEAST ..= SNP_TABLE_SLOTS_MOST`.
+//
+// A RECOMMENDATION AND NOT A DEFAULT.  Nothing in this package calls
+// it on a caller's behalf except `snpblock.compress`, which is the
+// allocating convenience and says so.
+//
+// ```novo
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.table_slots_for(1000)}")           // 1024
+// ```
+pub fn table_slots_for(n: Int) -> Int []
+    todo("snappy-nv.snpmatch.table_slots_for")
+
+// The bytes a table of `slots` slots occupies: `slots * 4`.
+//
+// ```novo
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.table_bytes(1024)}")               // 4096
+// ```
+pub fn table_bytes(slots: Int) -> Int []
+    todo("snappy-nv.snpmatch.table_bytes")
+
+// How many slots a table of this length holds.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.table_slots(bytes.zeros(4096))}")  // 1024
+// ```
+pub fn table_slots(table: Bytes) -> Int []
+    todo("snappy-nv.snpmatch.table_slots")
+
+// Whether a table is usable: at least `SNP_TABLE_SLOTS_LEAST` slots,
+// and a slot count that is a power of two.
+//
+// Refuses rather than rounding, because a caller who asked for 1000
+// slots and silently got 512 has a compressor that is worse than they
+// think and no way to find out.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     match snpmatch.check_table(bytes.zeros(4096))
+//         Some(_) => println("unusable")
+//         None => println("ok")
+// ```
+pub fn check_table(table: Bytes) -> ?SnpError []
+    todo("snappy-nv.snpmatch.check_table")
+
+// A table with every slot cleared.
+//
+// Answers the buffer, so a caller can chain.  Published because
+// REUSING a table across blocks without clearing it is a correctness
+// question a caller will ask: the answer is that it is safe — a stale
+// position produces a mismatched candidate, the encoder checks the
+// four bytes before it emits anything, and a wrong guess costs one
+// comparison and no output — but clearing makes a compressor's output
+// reproducible, and reproducibility is usually worth more.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${bytes.len(snpmatch.clear(bytes.zeros(4096)))}")   // 4096
+// ```
+pub fn clear(table: Bytes) -> Bytes []
+    todo("snappy-nv.snpmatch.clear")
+
+// ── The hash ─────────────────────────────────────────────────────────
+
+// The four bytes at `off` read as a little-endian 32-bit word.
+//
+// The value the hash is taken of, and the value a match check
+// compares first.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.word_at(bytes.zeros(4), 0)}")      // 0
+// ```
+pub fn word_at(src: Bytes, off: Int) -> Int []
+    todo("snappy-nv.snpmatch.word_at")
+
+// The reference implementation's hash of a four-byte word, masked to
+// `slots`.
+//
+// A multiply by 0x1e35a7bd and a right shift — one multiply and one
+// shift per input byte, which is the whole reason Snappy is as fast as
+// it is.
+//
+// ```novo
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.hash(0, 1024) == 0}")              // true
+// ```
+pub fn hash(word: Int, slots: Int) -> Int []
+    todo("snappy-nv.snpmatch.hash")
+
+// The position stored in slot `i`, or a negative number when the slot
+// is empty.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.slot(bytes.zeros(4096), 0)}")      // 0
+// ```
+pub fn slot(table: Bytes, i: Int) -> Int []
+    todo("snappy-nv.snpmatch.slot")
+
+// The table with slot `i` set to `pos`.
+//
+// Answers the buffer, so a caller driving the loop can chain.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.slot(snpmatch.put_slot(bytes.zeros(4096), 0, 7), 0)}")   // 7
+// ```
+pub fn put_slot(table: Bytes, i: Int, pos: Int) -> Bytes []
+    todo("snappy-nv.snpmatch.put_slot")
+
+// ── Finding a match ──────────────────────────────────────────────────
+
+// How many bytes match between `a` and `b` in `src`, up to `most`.
+//
+// The extension step: a candidate found by the table is confirmed four
+// bytes at a time and then extended.  Published because it is the
+// function a reader checks when a compressor's output is larger than
+// expected, and because it decides SIZE and never correctness.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.match_len(bytes.zeros(64), 0, 8, 8)}")    // 8
+// ```
+pub fn match_len(src: Bytes, a: Int, b: Int, most: Int) -> Int []
+    todo("snappy-nv.snpmatch.match_len")
+
+// The best match for the four bytes at `pos`, as a position, or a
+// negative number when there is none.
+//
+// Looks the hash up, confirms the candidate's four bytes, and answers
+// the candidate's position.  ONE candidate per slot — Snappy keeps no
+// chain — which is what bounds the encoder's work per byte and what
+// makes its compression ratio the modest one it is.
+//
+// ```novo
+// use std.bytes
+// use snpmatch
+//
+// fn main() [io]
+//     println("${snpmatch.find(bytes.zeros(64), 0, 0, 64, bytes.zeros(4096)) < 0}")
+// ```
+pub fn find(src: Bytes, off: Int, pos: Int, len: Int, table: Bytes) -> Int []
+    todo("snappy-nv.snpmatch.find")

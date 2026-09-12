@@ -1,0 +1,82 @@
+// snperr_tests.nv — the error type, and the one distinction a caller
+// branches on: corrupt data versus this program's own sizing.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: snappy-nv.snperr.<fn>`.
+// That is the expected result until the bodies land.
+
+use std.test
+use snperr
+
+@test
+fn test_every_arm_says_something_a_caller_can_act_on() [io]
+    test.case("a description is not empty")
+    test.assert(snperr.describe(SnpTruncated(17)) != "")
+    test.assert(snperr.describe(SnpCopyOffsetOutOfRange(17, 99, 4)) != "")
+    test.assert(snperr.describe(SnpCopyOffsetZero(17)) != "")
+    test.assert(snperr.describe(SnpLengthMismatch(64, 63)) != "")
+    test.assert(snperr.describe(SnpLengthVarintBad(0, 6)) != "")
+    test.assert(snperr.describe(SnpOutputTooSmall(65536, 4096)) != "")
+    test.assert(snperr.describe(SnpTableSizeBad(1000)) != "")
+    test.assert(snperr.describe(SnpChunkTooLong(0, 99999, 65536)) != "")
+    test.assert(snperr.describe(SnpMissingStreamIdentifier(0)) != "")
+    test.assert(snperr.describe(SnpBadStreamIdentifier) != "")
+    test.assert(snperr.describe(SnpReservedUnskippable(3)) != "")
+    test.assert(snperr.describe(SnpChecksumMismatch(1, 2)) != "")
+
+    test.case("two faults at different places do not read the same")
+    test.assert(snperr.describe(SnpTruncated(17)) != snperr.describe(SnpTruncated(18)))
+
+@test
+fn test_the_error_trait_answers_what_describe_does() [io]
+    test.case("`message` and `describe` are one sentence")
+    let e = SnpOutputTooSmall(65536, 4096)
+    test.assert_eq(e.message(), snperr.describe(e))
+
+@test
+fn test_corrupt_data_is_told_apart_from_a_callers_own_sizing() [io]
+    test.case("every fault in the stream is malformed")
+    test.assert(snperr.is_malformed(SnpTruncated(17)))
+    test.assert(snperr.is_malformed(SnpCopyOffsetOutOfRange(17, 99, 4)))
+    test.assert(snperr.is_malformed(SnpCopyOffsetZero(17)))
+    test.assert(snperr.is_malformed(SnpLengthMismatch(64, 63)))
+    test.assert(snperr.is_malformed(SnpLengthVarintBad(0, 6)))
+    test.assert(snperr.is_malformed(SnpChunkTooLong(0, 99999, 65536)))
+    test.assert(snperr.is_malformed(SnpMissingStreamIdentifier(0)))
+    test.assert(snperr.is_malformed(SnpBadStreamIdentifier))
+    test.assert(snperr.is_malformed(SnpReservedUnskippable(3)))
+    test.assert(snperr.is_malformed(SnpChecksumMismatch(1, 2)))
+
+    test.case("and the two that are this program's own are not")
+    // "That file is broken" and "I did not give it enough room" are
+    // different sentences to a person reading a log, and the only way
+    // a caller can print the right one is if the type tells them apart.
+    test.assert(not snperr.is_malformed(SnpOutputTooSmall(65536, 4096)))
+    test.assert(not snperr.is_malformed(SnpTableSizeBad(1000)))
+
+@test
+fn test_a_fault_carries_a_position_where_there_is_one() [io]
+    test.case("the block-level faults name the byte they were found at")
+    // A Snappy block has no structure a person can look at: it is a
+    // run of tags, and "corrupt" with no position is a message nobody
+    // can act on.
+    match snperr.offset_of(SnpTruncated(17))
+        Some(at) => test.assert_eq(at, 17)
+        None     => test.assert(false)
+    match snperr.offset_of(SnpCopyOffsetOutOfRange(23, 99, 4))
+        Some(at) => test.assert_eq(at, 23)
+        None     => test.assert(false)
+    match snperr.offset_of(SnpCopyOffsetZero(5))
+        Some(at) => test.assert_eq(at, 5)
+        None     => test.assert(false)
+    match snperr.offset_of(SnpLengthVarintBad(0, 6))
+        Some(at) => test.assert_eq(at, 0)
+        None     => test.assert(false)
+
+    test.case("and the ones about a whole stream or a caller's buffer do not")
+    match snperr.offset_of(SnpOutputTooSmall(65536, 4096))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+    match snperr.offset_of(SnpBadStreamIdentifier)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)

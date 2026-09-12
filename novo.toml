@@ -1,0 +1,50 @@
+[package]
+name        = "snappy-nv"
+version     = "0.0.1"
+description = "Google's Snappy for novo-lang: the block format as a decoder that answers its output size BEFORE it writes a byte and an encoder over a caller-sized hash table, plus the framing format with its masked CRC-32C as a feed-and-drain reader and writer.  Parquet's default page compression, which nothing on the registry provided.  Interface only — every body is a todo()."
+license     = "Apache-2.0"
+
+# An INTERFACE release: every `pub fn` body is a `todo()`, so the
+# signatures and the effect rows are published and nothing is
+# implemented.  `novo pkg publish` recognises the shape and requires
+# both the draft stability and the 0.0.x version; the first
+# implementation is the 0.1.0 published over it.
+stability   = "draft"
+
+# `core`.  Snappy is a varint, a tag byte and a copy: no entropy, no
+# clock, nothing that opens a file.  Both buffers are the caller's, and
+# so is the encoder's hash table — which is the one knob Snappy has and
+# the one thing a `core` package must not allocate on its own.
+#
+# It carries `tests/embedded_probe.nv`, so the device claim is BUILT.
+# `snptag` is the module the claim covers — the tag and varint algebra,
+# `Int` in and `Int` out — and the README says what a device does with
+# it and why the rest is not claimed.
+layer       = "core"
+
+category    = "compression"
+
+tags        = ["snappy", "compression", "decompression", "parquet", "framing", "crc32c", "embedded"]
+repository  = "https://github.com/novolang/snappy-nv"
+maintainers = ["novo-lang"]
+novo        = ">= 0.8.9"
+
+# A library: no `main`, so `novo pkg build` type-checks and
+# effect-checks every module under `src/` and writes no binary.
+
+[docs.pages]
+"README.md" = "Parquet's default page compression"
+
+[dependencies]
+# crc-nv, for CRC-32C.  The framing format checksums every chunk with
+# the Castagnoli polynomial and then MASKS the result, and crc-nv
+# 0.1.4 publishes `crc.crc32c()` by name with its check value
+# asserted — so the row is NOT missing and this package takes it
+# rather than carrying a fifth copy of a CRC table.
+#
+# `snpframe` is the only module that names it, so the device claim's
+# module does not reach it: a bootloader that decompresses a bare
+# Snappy block links no CRC at all.
+#
+# `^0.1` resolves to 0.1.4, and crc-nv is `core`, so `dep-layer` holds.
+crc-nv = "^0.1"

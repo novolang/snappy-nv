@@ -1,0 +1,310 @@
+// snptag.nv — the tag byte and the varint, as arithmetic, with no
+// `Bytes` and no `Str` anywhere in the module.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE WHOLE SNAPPY BLOCK FORMAT IS IN THIS MODULE'S ARITHMETIC.  A
+// block is a varint length followed by elements, and every element
+// begins with one tag byte whose low two bits say which of four kinds
+// it is:
+//
+//   0  LITERAL     length-1 in the top six bits when it fits in 60;
+//                  otherwise those bits are 60..63 and 1..4 following
+//                  little-endian bytes carry length-1.
+//   1  COPY, 1     length is 4 + bits 2..4, offset is bits 5..7 in the
+//                  high three bits of an ELEVEN-bit value whose low
+//                  eight are the next byte.
+//   2  COPY, 2     length is 1 + the top six bits, offset is the next
+//                  two bytes little-endian.
+//   3  COPY, 4     length is 1 + the top six bits, offset is the next
+//                  four bytes little-endian.
+//
+// Kind 1 is the one a port gets wrong.  Its length field is THREE bits
+// and biased by four, not six bits biased by one, and its offset
+// borrows three bits from the tag — so a decoder that treats all three
+// copy kinds alike reads the right number of bytes and the wrong
+// values out of them.
+//
+// THIS IS THE MODULE A DEVICE GETS.  Everything here is `Int` in and
+// `Int` out: a bootloader reading a Snappy blob out of flash asks
+// `kind_of` what a byte means, `extra_bytes` how many more to read,
+// and `copy_length` / `copy_offset` what to do — and never allocates.
+// The `Bytes` half is `snpblock`, one module up.
+//
+// THE CODES ARE `Int`S AND NOT AN ENUM, deliberately.  The kind IS
+// `tag & 3` — a two-bit field in a wire format — and an enum here
+// would be a second spelling of a number a device has to turn back
+// into the first one.  The four constants below name them.
+
+// ── The element kinds ────────────────────────────────────────────────
+
+// A literal run: the bytes that follow the tag are output verbatim.
+pub const SNP_KIND_LITERAL = 0
+
+// A copy with a one-byte extra offset field and an eleven-bit offset.
+pub const SNP_KIND_COPY_1 = 1
+
+// A copy with a two-byte little-endian offset.
+pub const SNP_KIND_COPY_2 = 2
+
+// A copy with a four-byte little-endian offset.
+pub const SNP_KIND_COPY_4 = 3
+
+// ── The format's numbers ─────────────────────────────────────────────
+
+// The largest literal length that fits in the tag byte itself: sixty.
+//
+// A literal of 1 ..= 60 bytes costs ONE byte of tag; the sixty-first
+// costs two.  The number an encoder's literal-emission branch turns
+// on.
+pub const SNP_LITERAL_INLINE_MOST = 60
+
+// The most extra length bytes a literal tag can carry: four.
+pub const SNP_LITERAL_EXTRA_BYTES_MOST = 4
+
+// A copy-1 element's shortest length: four.
+pub const SNP_COPY_1_LENGTH_LEAST = 4
+
+// A copy-1 element's longest length: eleven — four plus the three-bit
+// field's largest value.
+pub const SNP_COPY_1_LENGTH_MOST = 11
+
+// A copy-1 element's largest offset: 2047, eleven bits.
+pub const SNP_COPY_1_OFFSET_MOST = 2047
+
+// A copy-2 or copy-4 element's longest length: sixty-four.
+pub const SNP_COPY_LENGTH_MOST = 64
+
+// The longest leading varint: five bytes, so the declared length fits
+// in 32 bits.
+pub const SNP_VARINT_BYTES_MOST = 5
+
+// The largest uncompressed length a block may declare: 2^32 - 1.
+//
+// The format's own ceiling, and the number `snpblock.decoded_len`
+// refuses above — because a hostile five-byte varint is how a caller
+// gets talked into sizing a buffer it cannot afford.
+pub const SNP_BLOCK_BYTES_MOST = 4294967295
+
+// ── Reading a tag ────────────────────────────────────────────────────
+
+// Which kind `tag` is: `tag & 3`, one of the four `SNP_KIND_*`.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.kind_of(0x00)}")                    // 0
+// ```
+pub fn kind_of(tag: Int) -> Int []
+    todo("snappy-nv.snptag.kind_of")
+
+// How many bytes follow `tag` before the element's payload (for a
+// literal) or before the next element (for a copy).
+//
+// Zero to four for a literal, one for copy-1, two for copy-2, four for
+// copy-4.  The number a device reads next, and the one a truncation
+// check compares against what is left.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.extra_bytes(0x01)}")                // 1
+// ```
+pub fn extra_bytes(tag: Int) -> Int []
+    todo("snappy-nv.snptag.extra_bytes")
+
+// A literal's length, given its tag and up to four following bytes.
+//
+// For a tag whose top six bits are below 60 the extras are ignored and
+// the length is `(tag >> 2) + 1`; otherwise `(tag >> 2) - 59` extras
+// are read little-endian and the length is that plus one.
+//
+// The four extras are separate arguments rather than a `Bytes`,
+// because this module has none and because a device has them in
+// registers.  Extras the tag does not use are ignored.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.literal_length(0x00, 0, 0, 0, 0)}")  // 1
+// ```
+pub fn literal_length(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
+    todo("snappy-nv.snptag.literal_length")
+
+// A copy element's length, given its tag.
+//
+// `4 + ((tag >> 2) & 7)` for copy-1 and `1 + (tag >> 2)` for the other
+// two — the asymmetry that a decoder treating all three alike gets
+// wrong.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.copy_length(0x01)}")                 // 4
+// ```
+pub fn copy_length(tag: Int) -> Int []
+    todo("snappy-nv.snptag.copy_length")
+
+// A copy element's offset, given its tag and up to four following
+// bytes.
+//
+// For copy-1 the top three bits of the tag are the offset's high bits
+// and `e0` its low eight — an ELEVEN-bit value, which is the other
+// half of the asymmetry.  For copy-2 and copy-4 the tag contributes
+// nothing and the extras are read little-endian.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.copy_offset(0x01, 5, 0, 0, 0)}")     // 5
+// ```
+pub fn copy_offset(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
+    todo("snappy-nv.snptag.copy_offset")
+
+// ── Writing a tag ────────────────────────────────────────────────────
+
+// The tag byte for a literal of `n` bytes.
+//
+// Published because an encoder that emits a literal has to choose
+// between the inline form and the extra-bytes form, and the choice is
+// this function's.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.literal_tag(1)}")                    // 0
+// ```
+pub fn literal_tag(n: Int) -> Int []
+    todo("snappy-nv.snptag.literal_tag")
+
+// How many bytes a literal of `n` bytes costs in tag and length, not
+// counting the literal itself: 1 through 5.
+//
+// The number an encoder compares against a copy's cost before it
+// decides which to emit.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.literal_header_bytes(60)}")          // 1
+//     println("${snptag.literal_header_bytes(61)}")          // 2
+// ```
+pub fn literal_header_bytes(n: Int) -> Int []
+    todo("snappy-nv.snptag.literal_header_bytes")
+
+// Which copy kind encodes a length and an offset most cheaply.
+//
+// `SNP_KIND_COPY_1` when the length is 4 ..= 11 and the offset fits in
+// eleven bits, `SNP_KIND_COPY_2` when the offset fits in sixteen, and
+// `SNP_KIND_COPY_4` otherwise.  The encoder's whole tag-selection
+// rule, as one function that can be tested on its own.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.copy_kind_for(4, 5)}")               // 1
+// ```
+pub fn copy_kind_for(length: Int, offset: Int) -> Int []
+    todo("snappy-nv.snptag.copy_kind_for")
+
+// The tag byte for a copy of `length` at `offset`, in the kind
+// `copy_kind_for` chooses.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.kind_of(snptag.copy_tag(4, 5))}")    // 1
+// ```
+pub fn copy_tag(length: Int, offset: Int) -> Int []
+    todo("snappy-nv.snptag.copy_tag")
+
+// How many bytes a copy of `length` at `offset` costs in total: 2, 3
+// or 5.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.copy_bytes(4, 5)}")                  // 2
+// ```
+pub fn copy_bytes(length: Int, offset: Int) -> Int []
+    todo("snappy-nv.snptag.copy_bytes")
+
+// Extra byte `i` of a copy tag's offset field, for `i` below
+// `extra_bytes(copy_tag(length, offset))`.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.copy_extra(4, 5, 0)}")               // 5
+// ```
+pub fn copy_extra(length: Int, offset: Int, i: Int) -> Int []
+    todo("snappy-nv.snptag.copy_extra")
+
+// ── The leading varint ───────────────────────────────────────────────
+
+// How many bytes the varint encoding of `n` takes: 1 through 5.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.varint_bytes(127)}")                 // 1
+//     println("${snptag.varint_bytes(128)}")                 // 2
+// ```
+pub fn varint_bytes(n: Int) -> Int []
+    todo("snappy-nv.snptag.varint_bytes")
+
+// Byte `i` of the varint encoding of `n`.
+//
+// Seven bits per byte, low group first, with the high bit set on every
+// byte but the last.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.varint_byte(128, 0)}")               // 128
+//     println("${snptag.varint_byte(128, 1)}")               // 1
+// ```
+pub fn varint_byte(n: Int, i: Int) -> Int []
+    todo("snappy-nv.snptag.varint_byte")
+
+// One step of decoding a varint: `acc` with `b`'s seven payload bits
+// placed at group `i`.
+//
+// The device's decode loop is `acc = varint_step(acc, b, i)` until
+// `varint_is_last(b)`, which keeps the whole leading-length read in
+// registers.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.varint_step(0, 128, 0)}")            // 0
+//     println("${snptag.varint_step(0, 1, 1)}")              // 128
+// ```
+pub fn varint_step(acc: Int, b: Int, i: Int) -> Int []
+    todo("snappy-nv.snptag.varint_step")
+
+// Whether `b` is a varint's last byte: its high bit is clear.
+//
+// ```novo
+// use snptag
+//
+// fn main() [io]
+//     println("${snptag.varint_is_last(0x7f)}")              // true
+// ```
+pub fn varint_is_last(b: Int) -> Bool []
+    todo("snappy-nv.snptag.varint_is_last")
