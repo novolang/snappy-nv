@@ -1,9 +1,6 @@
 // snpblock.nv — the block format: a decoder that answers its output
 // size before it writes a byte, and an encoder into a caller's buffer.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE SIZE AND THE DECOMPRESSION ARE TWO CALLS, and that split is this
 // package's load-bearing interface.
 //
@@ -37,6 +34,9 @@
 // correct output for every copy whose offset is at least its length
 // and wrong output for exactly the runs compression is mostly made of.
 
+use std.bytes
+use snperr
+use snpmatch
 use snptag
 
 // ── Reading ──────────────────────────────────────────────────────────
@@ -62,7 +62,20 @@ use snptag
 //         Err(_) => println("malformed")
 // ```
 pub fn decoded_len(src: Bytes, off: Int) -> Result<Int, SnpError> []
-    todo("snappy-nv.snpblock.decoded_len")
+    var acc = 0
+    for i in 0..snptag.SNP_VARINT_BYTES_MOST
+        match bytes.byte_at(src, off + i)
+            None    =>
+                return Err(SnpTruncated(off + i))
+            Some(b) =>
+                // The fifth byte holds the top four bits of a 32-bit length, so
+                // a payload above 0x0F there is a length no block may declare.
+                if i == snptag.SNP_VARINT_BYTES_MOST - 1 and (b & 0x7F) > 0x0F
+                    return Err(SnpLengthVarintBad(off, snptag.SNP_BLOCK_BYTES_MOST + 1))
+                acc = snptag.varint_step(acc, b, i)
+                if snptag.varint_is_last(b)
+                    return Ok(acc)
+    Err(SnpLengthVarintBad(off, acc))
 
 // How many bytes of `src` the leading varint occupies: 1 through 5.
 //
@@ -79,7 +92,8 @@ pub fn decoded_len(src: Bytes, off: Int) -> Result<Int, SnpError> []
 //         Err(_) => println("malformed")
 // ```
 pub fn header_bytes(src: Bytes, off: Int) -> Result<Int, SnpError> []
-    todo("snappy-nv.snpblock.header_bytes")
+    let n = decoded_len(src, off)!
+    Ok(snptag.varint_bytes(n))
 
 // Decompress the block at `off` into `dst` at `dst_off`.
 //
@@ -103,9 +117,9 @@ pub fn header_bytes(src: Bytes, off: Int) -> Result<Int, SnpError> []
 //         Ok(n) => println("${n}")                            // 0
 //         Err(_) => println("malformed")
 // ```
-pub fn decompress_into(src: Bytes, off: Int, len: Int, dst: Bytes,
+pub fn decompress_into(src: Bytes, off: Int, len: Int, var dst: Bytes,
                        dst_off: Int) -> Result<Int, SnpError> []
-    todo("snappy-nv.snpblock.decompress_into")
+    walk(src, off, len, var dst, dst_off, true)
 
 // Decompress the block at `off`, allocating the output.
 //
@@ -124,7 +138,13 @@ pub fn decompress_into(src: Bytes, off: Int, len: Int, dst: Bytes,
 //         Err(_) => println("malformed")
 // ```
 pub fn decompress(src: Bytes, off: Int, len: Int, limit: Int) -> Result<Bytes, SnpError> []
-    todo("snappy-nv.snpblock.decompress")
+    let declared = decoded_len(src, off)!
+    if declared > limit
+        Err(SnpOutputTooSmall(declared, limit))
+    else
+        var out = bytes.zeros(declared)
+        walk(src, off, len, var out, 0, true)!
+        Ok(out)
 
 // Whether the block at `off` is well formed all the way through,
 // without writing any output.
@@ -143,7 +163,9 @@ pub fn decompress(src: Bytes, off: Int, len: Int, limit: Int) -> Result<Bytes, S
 //         None => println("ok")
 // ```
 pub fn validate(src: Bytes, off: Int, len: Int) -> ?SnpError []
-    todo("snappy-nv.snpblock.validate")
+    match walk(src, off, len, bytes.zeros(0), 0, false)
+        Ok(_)  => None
+        Err(e) => Some(e)
 
 // ── Writing ──────────────────────────────────────────────────────────
 
@@ -162,7 +184,7 @@ pub fn validate(src: Bytes, off: Int, len: Int) -> ?SnpError []
 //     println("${snpblock.max_compressed_len(0)}")           // 32
 // ```
 pub fn max_compressed_len(n: Int) -> Int []
-    todo("snappy-nv.snpblock.max_compressed_len")
+    32 + n + n / 6
 
 // Compress `len` bytes at `off` into `dst` at `dst_off`, using the
 // caller's hash table.
@@ -182,14 +204,46 @@ pub fn max_compressed_len(n: Int) -> Int []
 // use snpmatch
 //
 // fn main() [io]
-//     let table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
-//     match snpblock.compress_into(bytes.zeros(0), 0, 0, table, bytes.zeros(64), 0)
+//     var table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+//     match snpblock.compress_into(bytes.zeros(0), 0, 0, var table, bytes.zeros(64), 0)
 //         Ok(n) => println("${n}")                            // 1
 //         Err(_) => println("refused")
 // ```
-pub fn compress_into(src: Bytes, off: Int, len: Int, table: Bytes, dst: Bytes,
+pub fn compress_into(src: Bytes, off: Int, len: Int, var table: Bytes, var dst: Bytes,
                      dst_off: Int) -> Result<Int, SnpError> []
-    todo("snappy-nv.snpblock.compress_into")
+    match snpmatch.check_table(table)
+        Some(e) =>
+            return Err(e)
+        None    => ()
+    let have = bytes.len(dst) - dst_off
+    let need = max_compressed_len(len)
+    if len < 0 or off < 0 or off + len > bytes.len(src)
+        return Err(SnpTruncated(bytes.len(src)))
+    if have < need
+        return Err(SnpOutputTooSmall(need, have))
+    var out = dst_off + write_header(len, var dst, dst_off)!
+    let slots = snpmatch.table_slots(table)
+    var pos = 0
+    var lit = 0
+    // The last position a four-byte word can be read at.
+    let last = len - snpmatch.SNP_MATCH_BYTES_LEAST
+    while pos <= last
+        let word = snpmatch.word_at(src, off + pos)
+        let cand = snpmatch.find(src, off, pos, len, table)
+        snpmatch.put_slot(var table, snpmatch.hash(word, slots), pos)
+        if cand < 0
+            pos = pos + 1
+        else
+            let run = snpmatch.SNP_MATCH_BYTES_LEAST
+                + snpmatch.match_len(src, off + cand + snpmatch.SNP_MATCH_BYTES_LEAST,
+                                     off + pos + snpmatch.SNP_MATCH_BYTES_LEAST,
+                                     len - pos - snpmatch.SNP_MATCH_BYTES_LEAST)
+            out = emit_literal(src, off + lit, pos - lit, var dst, out)
+            out = emit_copy(run, pos - cand, var dst, out)
+            pos = pos + run
+            lit = pos
+    out = emit_literal(src, off + lit, len - lit, var dst, out)
+    Ok(out - dst_off)
 
 // Compress `len` bytes at `off`, allocating the output and the table.
 //
@@ -207,7 +261,11 @@ pub fn compress_into(src: Bytes, off: Int, len: Int, table: Bytes, dst: Bytes,
 //         Err(_) => println("refused")
 // ```
 pub fn compress(src: Bytes, off: Int, len: Int) -> Result<Bytes, SnpError> []
-    todo("snappy-nv.snpblock.compress")
+    let slots = snpmatch.table_slots_for(len)
+    var table = bytes.zeros(snpmatch.table_bytes(slots))
+    var dst = bytes.zeros(max_compressed_len(len))
+    let n = compress_into(src, off, len, var table, var dst, 0)!
+    Ok(bytes.slice(dst, 0, n))
 
 // Write only the leading varint for an uncompressed length of `n`
 // into `dst` at `off`, answering the bytes written.
@@ -224,5 +282,131 @@ pub fn compress(src: Bytes, off: Int, len: Int) -> Result<Bytes, SnpError> []
 //         Ok(n) => println("${n}")                            // 1
 //         Err(_) => println("no room")
 // ```
-pub fn write_header(n: Int, dst: Bytes, off: Int) -> Result<Int, SnpError> []
-    todo("snappy-nv.snpblock.write_header")
+pub fn write_header(n: Int, var dst: Bytes, off: Int) -> Result<Int, SnpError> []
+    let need = snptag.varint_bytes(n)
+    let have = bytes.len(dst) - off
+    if n < 0 or n > snptag.SNP_BLOCK_BYTES_MOST
+        Err(SnpLengthVarintBad(off, n))
+    else if have < need
+        Err(SnpOutputTooSmall(need, have))
+    else
+        for i in 0..need
+            bytes.set_u8(dst, off + i, snptag.varint_byte(n, i))
+        Ok(need)
+
+// ── The shared walk ──────────────────────────────────────────────────
+
+// Reads the element stream of the block at `off`, writing into `dst`
+// when `write` is set and only checking when it is not.
+//
+// `decompress_into` and `validate` are this one function, so a block
+// one accepts is a block the other accepts.  A refusal never leaves
+// `dst` holding more than the elements before it.
+fn walk(src: Bytes, off: Int, len: Int, var dst: Bytes, dst_off: Int,
+        write: Bool) -> Result<Int, SnpError> []
+    let declared = decoded_len(src, off)!
+    let start = off + snptag.varint_bytes(declared)
+    let end = off + len
+    if end > bytes.len(src) or len < 0
+        return Err(SnpTruncated(bytes.len(src)))
+    if start > end
+        return Err(SnpTruncated(end))
+    let have = bytes.len(dst) - dst_off
+    if write and declared > have
+        return Err(SnpOutputTooSmall(declared, have))
+    var p = start
+    var produced = 0
+    while p < end
+        let tag = bytes.byte_at(src, p) ?? 0
+        let extra = snptag.extra_bytes(tag)
+        if p + 1 + extra > end
+            return Err(SnpTruncated(end))
+        let e0 = bytes.byte_at(src, p + 1) ?? 0
+        let e1 = bytes.byte_at(src, p + 2) ?? 0
+        let e2 = bytes.byte_at(src, p + 3) ?? 0
+        let e3 = bytes.byte_at(src, p + 4) ?? 0
+        if snptag.kind_of(tag) == snptag.SNP_KIND_LITERAL
+            let n = snptag.literal_length(tag, e0, e1, e2, e3)
+            let body = p + 1 + extra
+            if body + n > end
+                return Err(SnpTruncated(end))
+            if produced + n > declared
+                return Err(SnpLengthMismatch(declared, produced + n))
+            if write
+                bytes.copy_into(dst, dst_off + produced, src, body, n)
+            produced = produced + n
+            p = body + n
+        else
+            let n = snptag.copy_length(tag)
+            let offset = snptag.copy_offset(tag, e0, e1, e2, e3)
+            if offset == 0
+                return Err(SnpCopyOffsetZero(p))
+            if offset > produced
+                return Err(SnpCopyOffsetOutOfRange(p, offset, produced))
+            if produced + n > declared
+                return Err(SnpLengthMismatch(declared, produced + n))
+            if write
+                replicate(var dst, dst_off + produced, offset, n)
+            produced = produced + n
+            p = p + 1 + extra
+    if produced != declared
+        return Err(SnpLengthMismatch(declared, produced))
+    Ok(declared)
+
+// Copies `n` bytes from `offset` bytes behind `at` to `at`.
+//
+// When `offset` is smaller than `n` the source and the destination
+// overlap and the result is the last `offset` bytes repeated, which is
+// how a run is stored.  Each pass copies as much as is already
+// written and so doubles the reach of the next, instead of moving one
+// byte at a time.
+fn replicate(var dst: Bytes, at: Int, offset: Int, n: Int)
+    let from = at - offset
+    var done = 0
+    while done < n
+        let step = if n - done < offset + done
+            n - done
+        else
+            offset + done
+        bytes.copy_within(dst, at + done, from, step)
+        done = done + step
+
+// ── The encoder's emitters ───────────────────────────────────────────
+
+// Writes a literal of `n` bytes from `src` at `from` at `out` and
+// answers the next free offset.  Nothing is written for `n` of zero.
+fn emit_literal(src: Bytes, from: Int, n: Int, var dst: Bytes, out: Int) -> Int []
+    if n <= 0
+        return out
+    let head = snptag.literal_header_bytes(n)
+    bytes.set_u8(dst, out, snptag.literal_tag(n))
+    for i in 0..head - 1
+        bytes.set_u8(dst, out + 1 + i, ((n - 1) >> (8 * i)) & 0xFF)
+    bytes.copy_into(dst, out + head, src, from, n)
+    out + head + n
+
+// Writes copies totalling `length` bytes at `offset` and answers the
+// next free offset.
+//
+// A copy element holds at most 64 bytes.  The pieces follow the
+// reference encoder: 64 while at least 68 remain, one of 60 when 65 to
+// 67 remain, so that what is left is never shorter than the four bytes
+// copy-1 needs.
+fn emit_copy(length: Int, offset: Int, var dst: Bytes, out: Int) -> Int []
+    var left = length
+    var at = out
+    while left >= 68
+        at = emit_piece(64, offset, var dst, at)
+        left = left - 64
+    if left > snptag.SNP_COPY_LENGTH_MOST
+        at = emit_piece(60, offset, var dst, at)
+        left = left - 60
+    emit_piece(left, offset, var dst, at)
+
+// One copy element.
+fn emit_piece(length: Int, offset: Int, var dst: Bytes, at: Int) -> Int []
+    let size = snptag.copy_bytes(length, offset)
+    bytes.set_u8(dst, at, snptag.copy_tag(length, offset))
+    for i in 0..size - 1
+        bytes.set_u8(dst, at + 1 + i, snptag.copy_extra(length, offset, i))
+    at + size

@@ -1,10 +1,6 @@
 // snpframe_tests.nv — the framing format: its chunk types, its masked
 // checksum, and a reader that hands back ranges rather than copies.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: snappy-nv.snpframe.<fn>`.
-// That is the expected result until the bodies land.
-//
 // THE BYTES BELOW ARE THE FRAMING FORMAT'S, written out by hand from
 // `framing_format.txt` in `google/snappy` with their meaning beside
 // them.  A chunk is one type byte and three little-endian length
@@ -218,8 +214,8 @@ fn test_the_writer_stores_rather_than_growing_a_file() [io]
 
     test.case("writing produces bytes and carries the writer forward")
     let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
-    let out = bytes.zeros(snpframe.max_framed_len(64))
-    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, out, 0)
+    var out = bytes.zeros(snpframe.max_framed_len(64))
+    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, var out, 0)
         Ok((w, n)) =>
             test.assert(n > 10)
             test.assert(snpframe.writer_started(w))
@@ -234,8 +230,8 @@ fn test_the_writer_stores_rather_than_growing_a_file() [io]
 fn test_a_written_stream_reads_back() [io]
     test.case("what the writer emits, the reader accepts")
     let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
-    let out = bytes.zeros(snpframe.max_framed_len(64))
-    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, out, 0)
+    var out = bytes.zeros(snpframe.max_framed_len(64))
+    match snpframe.write(snpframe.writer(t), bytes.zeros(64), 0, 64, var out, 0)
         Ok((_, n)) =>
             let (r, cs) = snpframe.feed(snpframe.reader(), bytes.slice(out, 0, n))
             test.assert(snpframe.is_started(r))

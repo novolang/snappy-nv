@@ -5,6 +5,36 @@ All notable changes to snappy-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.0 — 2026-11-01
+
+Both Snappy formats, with a body for every function.
+
+### Changed
+
+- **Breaking.** Every parameter a function writes through is `var`, because a
+  `Bytes` is written only through a `var` name: the `dst` of `decompress_into`,
+  `compress_into`, `write_header`, `write_stream_identifier` and `write`, the
+  `table` of `compress_into`, `clear` and `put_slot`. A call that passes a fresh
+  `bytes.zeros(n)` or a `var` buffer is unchanged. `put_slot` and `clear` write
+  the table they are given instead of answering a modified copy.
+- `snpframe.SnpReader` has a fourth field, `skip`, for the bytes of a skipped
+  chunk still to discard.
+- `snpframe.write` matches in a zeroed table of the size the writer was given,
+  and never writes the caller's table.
+- `snpmatch.slot` answers -1 for an index outside the table. A zeroed table
+  holds position 0 in every slot, so an empty slot cannot be told from a
+  recorded position 0, and the encoder's candidate check covers the difference.
+- `stability` is `experimental`.
+
+### Added
+
+- Bodies for every function. The decoder is checked against `libsnappy` on
+  reference blocks and on 84 damaged blocks, and the encoder by round trip and
+  by the reference decoder's acceptance of its output.
+- `snpframe.joined` and `snpframe.max_framed_len_for`.
+- `tests/snappy_oracle_tests.nv`, `tests/snappy_edges_tests.nv` and
+  `tests/coverage.sh`.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.

@@ -1,10 +1,6 @@
 // snptag_tests.nv — the tag byte and the varint, which between them
 // are the whole block format.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: snappy-nv.snptag.<fn>`.
-// That is the expected result until the bodies land.
-//
 // EVERY NUMBER BELOW IS THE FORMAT'S.  Snappy has a one-page
 // specification (`format_description.txt` in `google/snappy`) and
 // these assertions are it, element kind by element kind — so a failing

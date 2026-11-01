@@ -1,9 +1,6 @@
 // snperr.nv — one error type, and every arm is a way a Snappy stream
 // can be malformed or a way a caller's buffer can be too small.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE DISTINCTION THAT MATTERS IS CORRUPT VERSUS TOO SMALL.  A block
 // whose copy offset points before the start of its own output is
 // somebody's damaged file; an output buffer with less room than the
@@ -117,7 +114,31 @@ pub enum SnpError
 // ```
 impl Error for SnpError
     fn message(self) -> Str
-        todo("snappy-nv.snperr.SnpError.message")
+        match self
+            SnpTruncated(at)                              =>
+                "snappy: the data ends early at byte ${at}"
+            SnpCopyOffsetOutOfRange(at, offset, produced) =>
+                "snappy: the copy at byte ${at} reaches back ${offset} bytes, and only ${produced} bytes of output exist"
+            SnpCopyOffsetZero(at)                         =>
+                "snappy: the copy at byte ${at} has an offset of zero"
+            SnpLengthMismatch(declared, produced)         =>
+                "snappy: the block declares ${declared} bytes and produces ${produced}"
+            SnpLengthVarintBad(at, got)                   =>
+                "snappy: the length at byte ${at} is not a valid 32-bit varint (${got})"
+            SnpOutputTooSmall(want, have)                 =>
+                "snappy: the output needs ${want} bytes and the buffer has room for ${have}"
+            SnpTableSizeBad(got)                          =>
+                "snappy: a hash table of ${got} slots is not a power of two of at least 256"
+            SnpChunkTooLong(kind, got, most)              =>
+                "snappy: the chunk of type ${kind} declares ${got} bytes, and the most is ${most}"
+            SnpMissingStreamIdentifier(kind)              =>
+                "snappy: the stream starts with a chunk of type ${kind}, not the stream identifier"
+            SnpBadStreamIdentifier                        =>
+                "snappy: the stream identifier chunk does not hold sNaPpY"
+            SnpReservedUnskippable(kind)                  =>
+                "snappy: the chunk of type ${kind} is reserved and cannot be skipped, so the stream is from a newer format"
+            SnpChecksumMismatch(want, got)                =>
+                "snappy: the chunk checksum is ${want} and its data checksums to ${got}"
 
 // The same sentence as `message`, as a free function, for a caller
 // that has an error value rather than a `Result` to call `.message()`
@@ -130,7 +151,7 @@ impl Error for SnpError
 //     println(snperr.describe(SnpOutputTooSmall(65536, 4096)))
 // ```
 pub fn describe(e: SnpError) -> Str []
-    todo("snappy-nv.snperr.describe")
+    e.message()
 
 // Whether the fault is in the DATA rather than in this program.
 //
@@ -151,7 +172,10 @@ pub fn describe(e: SnpError) -> Str []
 //     println("${snperr.is_malformed(SnpOutputTooSmall(64, 0))}")    // false
 // ```
 pub fn is_malformed(e: SnpError) -> Bool []
-    todo("snappy-nv.snperr.is_malformed")
+    match e
+        SnpOutputTooSmall(_, _) => false
+        SnpTableSizeBad(_)      => false
+        _                       => true
 
 // The byte offset a fault was found at, where the arm carries one.
 //
@@ -169,4 +193,9 @@ pub fn is_malformed(e: SnpError) -> Bool []
 //         None => println("no position")
 // ```
 pub fn offset_of(e: SnpError) -> ?Int []
-    todo("snappy-nv.snperr.offset_of")
+    match e
+        SnpTruncated(at)                  => Some(at)
+        SnpCopyOffsetOutOfRange(at, _, _) => Some(at)
+        SnpCopyOffsetZero(at)             => Some(at)
+        SnpLengthVarintBad(at, _)         => Some(at)
+        _                                 => None

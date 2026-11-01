@@ -30,14 +30,11 @@
 // `snptag` and its own buffer — the module is complete for that, which
 // is the point of keeping it free of `Bytes`.
 //
-// WHAT THE TIER ACTUALLY CHECKS AT 0.0.1 is narrower than it will be.
-// Every body under `src/` is a `todo()`, so what links today is the
-// SIGNATURES and the types — `Int` in and out and no allocator
-// anywhere in the shape.  There is no arithmetic in the binary yet, so
-// this probe does not prove the tag decode is allocation-free; it
-// proves that nothing in the shape of the surface needs an allocator
-// or a host.  Keeping it green once the bodies land is a named cost of
-// the implementation step.
+// WHAT THE TIER CHECKS.  Every function of `snptag` carries
+// `@tier(embedded)`, so a `Str`, a list, an unbounded loop or a call
+// into a module outside the surface is refused where it is written.
+// The probe checks the arithmetic itself: the tag decode, the tag
+// encode and the varint answer on the device what the host answers.
 
 use snptag
 

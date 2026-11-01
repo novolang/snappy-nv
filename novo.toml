@@ -1,15 +1,13 @@
 [package]
 name        = "snappy-nv"
-version     = "0.0.2"
-description = "Google's Snappy for novo-lang: the block format as a decoder that answers its output size BEFORE it writes a byte and an encoder over a caller-sized hash table, plus the framing format with its masked CRC-32C as a feed-and-drain reader and writer.  Parquet's default page compression, which nothing on the registry provided.  Interface only — every body is a todo()."
+version     = "0.1.0"
+description = "Google's Snappy for novo-lang: the block format as a decoder that answers its output size BEFORE it writes a byte and an encoder over a caller-sized hash table, plus the framing format with its masked CRC-32C as a feed-and-drain reader and writer.  Parquet's default page compression, which nothing on the registry provided."
 license     = "Apache-2.0"
 
-# An INTERFACE release: every `pub fn` body is a `todo()`, so the
-# signatures and the effect rows are published and nothing is
-# implemented.  `novo pkg publish` recognises the shape and requires
-# both the draft stability and the 0.0.x version; the first
-# implementation is the 0.1.0 published over it.
-stability   = "draft"
+# `experimental` because no program outside this repository has used the
+# package yet.  The decoder is checked against the reference library
+# (`libsnappy` 1.1.10), block for block and refusal for refusal.
+stability   = "experimental"
 
 # `core`.  Snappy is a varint, a tag byte and a copy: no entropy, no
 # clock, nothing that opens a file.  Both buffers are the caller's, and
@@ -21,6 +19,11 @@ stability   = "draft"
 # `Int` in and `Int` out — and the README says what a device does with
 # it and why the rest is not claimed.
 layer       = "core"
+
+# The modules over `Bytes`, which is a heap object, and the error enum.
+# `snptag` is the module the device build covers, and
+# `tests/embedded_probe.nv` builds it for a Cortex-M4.
+host_modules = ["snpblock", "snpmatch", "snpframe", "snperr"]
 
 category    = "compression"
 

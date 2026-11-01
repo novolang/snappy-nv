@@ -1,9 +1,6 @@
 // snpmatch.nv — the encoder's matcher: the reference implementation's
 // hash table, over a table the CALLER sizes.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE TABLE IS SNAPPY'S ONE KNOB AND IT IS PUBLIC.  The encoder keeps
 // a hash table from four input bytes to the position they were last
 // seen at; a bigger table finds more matches and costs more memory,
@@ -31,6 +28,11 @@
 // to the same bytes.  Keeping it apart is what lets that be said
 // plainly, and it is what lets a caller who wants a different
 // heuristic write one against the same table.
+
+use std.bits
+use std.bytes
+use std.int
+use snperr
 
 // ── Sizes ────────────────────────────────────────────────────────────
 
@@ -75,7 +77,10 @@ pub const SNP_MATCH_BYTES_LEAST = 4
 //     println("${snpmatch.table_slots_for(1000)}")           // 1024
 // ```
 pub fn table_slots_for(n: Int) -> Int []
-    todo("snappy-nv.snpmatch.table_slots_for")
+    var slots = SNP_TABLE_SLOTS_LEAST
+    while slots < n and slots < SNP_TABLE_SLOTS_MOST
+        slots = slots * 2
+    slots
 
 // The bytes a table of `slots` slots occupies: `slots * 4`.
 //
@@ -86,7 +91,7 @@ pub fn table_slots_for(n: Int) -> Int []
 //     println("${snpmatch.table_bytes(1024)}")               // 4096
 // ```
 pub fn table_bytes(slots: Int) -> Int []
-    todo("snappy-nv.snpmatch.table_bytes")
+    slots * SNP_TABLE_SLOT_BYTES
 
 // How many slots a table of this length holds.
 //
@@ -98,7 +103,7 @@ pub fn table_bytes(slots: Int) -> Int []
 //     println("${snpmatch.table_slots(bytes.zeros(4096))}")  // 1024
 // ```
 pub fn table_slots(table: Bytes) -> Int []
-    todo("snappy-nv.snpmatch.table_slots")
+    bytes.len(table) / SNP_TABLE_SLOT_BYTES
 
 // Whether a table is usable: at least `SNP_TABLE_SLOTS_LEAST` slots,
 // and a slot count that is a power of two.
@@ -117,7 +122,13 @@ pub fn table_slots(table: Bytes) -> Int []
 //         None => println("ok")
 // ```
 pub fn check_table(table: Bytes) -> ?SnpError []
-    todo("snappy-nv.snpmatch.check_table")
+    let slots = table_slots(table)
+    let whole = bytes.len(table) % SNP_TABLE_SLOT_BYTES == 0
+    let power = slots > 0 and (slots & (slots - 1)) == 0
+    if whole and power and slots >= SNP_TABLE_SLOTS_LEAST
+        None
+    else
+        Some(SnpTableSizeBad(slots))
 
 // A table with every slot cleared.
 //
@@ -136,8 +147,9 @@ pub fn check_table(table: Bytes) -> ?SnpError []
 // fn main() [io]
 //     println("${bytes.len(snpmatch.clear(bytes.zeros(4096)))}")   // 4096
 // ```
-pub fn clear(table: Bytes) -> Bytes []
-    todo("snappy-nv.snpmatch.clear")
+pub fn clear(var table: Bytes) -> Bytes []
+    bytes.fill(table, 0, bytes.len(table), 0)
+    table
 
 // ── The hash ─────────────────────────────────────────────────────────
 
@@ -154,7 +166,7 @@ pub fn clear(table: Bytes) -> Bytes []
 //     println("${snpmatch.word_at(bytes.zeros(4), 0)}")      // 0
 // ```
 pub fn word_at(src: Bytes, off: Int) -> Int []
-    todo("snappy-nv.snpmatch.word_at")
+    bytes.u32_le_at(src, off) ?? 0
 
 // The reference implementation's hash of a four-byte word, masked to
 // `slots`.
@@ -170,7 +182,11 @@ pub fn word_at(src: Bytes, off: Int) -> Int []
 //     println("${snpmatch.hash(0, 1024) == 0}")              // true
 // ```
 pub fn hash(word: Int, slots: Int) -> Int []
-    todo("snappy-nv.snpmatch.hash")
+    if slots < 2
+        0
+    else
+        let shift = 32 - bits.trailing_zeros(slots)
+        (int.wrapping_mul(word, 0x1e35a7bd) & 0xFFFFFFFF) >>> shift
 
 // The position stored in slot `i`, or a negative number when the slot
 // is empty.
@@ -183,7 +199,10 @@ pub fn hash(word: Int, slots: Int) -> Int []
 //     println("${snpmatch.slot(bytes.zeros(4096), 0)}")      // 0
 // ```
 pub fn slot(table: Bytes, i: Int) -> Int []
-    todo("snappy-nv.snpmatch.slot")
+    if i < 0 or i >= table_slots(table)
+        -1
+    else
+        bytes.u32_le_at(table, i * SNP_TABLE_SLOT_BYTES) ?? -1
 
 // The table with slot `i` set to `pos`.
 //
@@ -196,8 +215,12 @@ pub fn slot(table: Bytes, i: Int) -> Int []
 // fn main() [io]
 //     println("${snpmatch.slot(snpmatch.put_slot(bytes.zeros(4096), 0, 7), 0)}")   // 7
 // ```
-pub fn put_slot(table: Bytes, i: Int, pos: Int) -> Bytes []
-    todo("snappy-nv.snpmatch.put_slot")
+pub fn put_slot(var table: Bytes, i: Int, pos: Int) -> Bytes []
+    if i < 0 or i >= table_slots(table)
+        table
+    else
+        bytes.set_u32_le(table, i * SNP_TABLE_SLOT_BYTES, pos & 0xFFFFFFFF)
+        table
 
 // ── Finding a match ──────────────────────────────────────────────────
 
@@ -216,7 +239,10 @@ pub fn put_slot(table: Bytes, i: Int, pos: Int) -> Bytes []
 //     println("${snpmatch.match_len(bytes.zeros(64), 0, 8, 8)}")    // 8
 // ```
 pub fn match_len(src: Bytes, a: Int, b: Int, most: Int) -> Int []
-    todo("snappy-nv.snpmatch.match_len")
+    var n = 0
+    while n < most and (bytes.byte_at(src, a + n) ?? -1) == (bytes.byte_at(src, b + n) ?? -2)
+        n = n + 1
+    n
 
 // The best match for the four bytes at `pos`, as a position, or a
 // negative number when there is none.
@@ -234,4 +260,12 @@ pub fn match_len(src: Bytes, a: Int, b: Int, most: Int) -> Int []
 //     println("${snpmatch.find(bytes.zeros(64), 0, 0, 64, bytes.zeros(4096)) < 0}")
 // ```
 pub fn find(src: Bytes, off: Int, pos: Int, len: Int, table: Bytes) -> Int []
-    todo("snappy-nv.snpmatch.find")
+    if pos < 0 or pos + SNP_MATCH_BYTES_LEAST > len
+        -1
+    else
+        let word = word_at(src, off + pos)
+        let cand = slot(table, hash(word, table_slots(table)))
+        if cand >= 0 and cand < pos and word_at(src, off + cand) == word
+            cand
+        else
+            -1

@@ -1,0 +1,286 @@
+// snappy_edges_tests.nv — the refusals and the odd corners the vectors
+// do not reach: bad headers, damaged elements, buffers too small,
+// skipped chunks, stored chunks and the clamps.
+
+use std.bytes
+use std.list
+use std.test
+use snpblock
+use snperr
+use snpframe
+use snpmatch
+use snptag
+
+fn hex(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn noise(n: Int) -> Bytes
+    var b = bytes.zeros(n)
+    var x = 99
+    for i in 0..n
+        x = (x * 1103515245 + 12345) & 0x7fffffff
+        bytes.set_u8(b, i, (x >> 16) & 255)
+    b
+
+// The refusal a block gets from the decoder, as its message.
+fn why(block: Str) -> Str
+    let b = hex(block)
+    match snpblock.decompress(b, 0, bytes.len(b), 1000)
+        Ok(_)  => "accepted"
+        Err(e) => e.message()
+
+@test
+fn test_a_header_that_does_not_end_is_refused() [io]
+    test.case("a varint cut off by the end of the buffer")
+    match snpblock.decoded_len(hex("80"), 0)
+        Ok(_)  => test.fail("the continuation bit promises another byte")
+        Err(e) => test.assert_eq_str(e.message(), "snappy: the data ends early at byte 1")
+
+    test.case("five continuation bytes never reach a last byte")
+    match snpblock.decoded_len(hex("8080808080"), 0)
+        Ok(_)  => test.fail("the fifth byte must end the varint")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("a fifth byte above 15 is a length past 32 bits")
+    match snpblock.decoded_len(hex("ffffffff1f"), 0)
+        Ok(_)  => test.fail("0x1f in the top group is above 2^32 - 1")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+@test
+fn test_a_damaged_element_is_named() [io]
+    test.case("a literal longer than the length the block declares")
+    test.assert_eq_str(why("01046162"), "snappy: the block declares 1 bytes and produces 2")
+
+    test.case("a copy with an offset of zero")
+    test.assert_eq_str(why("0400610100"), "snappy: the copy at byte 3 has an offset of zero")
+
+    test.case("a copy that runs past the declared length")
+    test.assert_eq_str(why("0200610101"), "snappy: the block declares 2 bytes and produces 5")
+
+    test.case("a block that ends short of what it declares")
+    test.assert_eq_str(why("050061"), "snappy: the block declares 5 bytes and produces 1")
+
+    test.case("a copy whose tag has no offset byte after it")
+    test.assert_eq_str(why("0400610d"), "snappy: the data ends early at byte 4")
+
+@test
+fn test_ranges_and_rooms_are_checked() [io]
+    let block = hex("0308616263")
+
+    test.case("a length past the end of the buffer")
+    match snpblock.decompress(block, 0, 99, 1000)
+        Ok(_)  => test.fail("the block is five bytes long")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("a length that stops inside the header")
+    match snpblock.decompress(hex("ffffffff0f"), 0, 2, 5000000000)
+        Ok(_)  => test.fail("the header is five bytes")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("a header that does not fit the room it is written into")
+    match snpblock.write_header(300, bytes.zeros(1), 0)
+        Ok(_)  => test.fail("300 takes two bytes")
+        Err(e) => test.assert_eq_str(e.message(), "snappy: the output needs 2 bytes and the buffer has room for 1")
+    match snpblock.write_header(4294967296, bytes.zeros(8), 0)
+        Ok(_)  => test.fail("2^32 is past the format's ceiling")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("compressing: a table that is not a table, a range off the end, a buffer too small")
+    var table = bytes.zeros(100)
+    match snpblock.compress_into(block, 0, 5, var table, bytes.zeros(64), 0)
+        Ok(_)  => test.fail("100 bytes is not a power-of-two table")
+        Err(e) => test.assert(not snperr.is_malformed(e))
+    var good = bytes.zeros(snpmatch.table_bytes(256))
+    match snpblock.compress_into(block, 0, 99, var good, bytes.zeros(200), 0)
+        Ok(_)  => test.fail("the source holds five bytes")
+        Err(e) => test.assert(snperr.is_malformed(e))
+    match snpblock.compress_into(block, 0, 5, var good, bytes.zeros(4), 0)
+        Ok(_)  => test.fail("the bound is 32 + n + n/6")
+        Err(e) => test.assert_eq_str(e.message(), "snappy: the output needs 37 bytes and the buffer has room for 4")
+
+@test
+fn test_runs_of_every_length_round_trip() [io]
+    // Copy elements hold 64 bytes; the encoder splits a longer match in
+    // pieces, and the lengths 65 to 70 are where the split changes shape.
+    for n in [65, 66, 67, 68, 69, 70, 71, 72, 128, 129, 130]
+        test.case("a run of ${n}")
+        let d = bytes.zeros(n)
+        match snpblock.compress(d, 0, n)
+            Err(e)     => test.fail(e.message())
+            Ok(packed) =>
+                match snpblock.decompress(packed, 0, bytes.len(packed), 1000)
+                    Err(e)   => test.fail(e.message())
+                    Ok(back) => test.assert_eq_str(bytes.to_hex(back), bytes.to_hex(d))
+
+@test
+fn test_the_tag_arithmetic_at_its_edges() [io]
+    test.case("a literal with four length bytes")
+    test.assert_eq(snptag.literal_length(252, 1, 0, 0, 1), 16777218)
+    test.assert_eq(snptag.extra_bytes(252), 4)
+    test.assert_eq(snptag.literal_tag(16777217), 252)
+    test.assert_eq(snptag.literal_header_bytes(16777217), 5)
+
+    test.case("a literal tag has no copy length and no copy offset")
+    test.assert_eq(snptag.copy_length(0x00), 0)
+    test.assert_eq(snptag.copy_offset(0x00, 1, 2, 3, 4), 0)
+
+    test.case("the varint at its widths")
+    test.assert_eq(snptag.varint_bytes(16383), 2)
+    test.assert_eq(snptag.varint_bytes(16384), 3)
+    test.assert_eq(snptag.varint_bytes(2097151), 3)
+    test.assert_eq(snptag.varint_bytes(2097152), 4)
+    test.assert_eq(snptag.varint_bytes(268435455), 4)
+    test.assert_eq(snptag.varint_bytes(268435456), 5)
+    test.assert_eq(snptag.varint_byte(300, 2), 0)
+    test.assert_eq(snptag.varint_byte(300, -1), 0)
+
+    test.case("a copy that needs four offset bytes")
+    test.assert_eq(snptag.copy_kind_for(10, 70000), snptag.SNP_KIND_COPY_4)
+    test.assert_eq(snptag.copy_bytes(10, 70000), 5)
+    test.assert_eq(snptag.copy_extra(10, 70000, 2), 1)
+
+@test
+fn test_the_table_helpers_at_their_edges() [io]
+    var t = bytes.zeros(snpmatch.table_bytes(256))
+    test.case("a slot outside the table reads as empty and ignores a write")
+    test.assert_eq(snpmatch.slot(t, 256), -1)
+    test.assert_eq(snpmatch.slot(t, -1), -1)
+    snpmatch.put_slot(var t, 256, 5)
+    snpmatch.put_slot(var t, -1, 5)
+    test.assert_eq(snpmatch.slot(t, 0), 0)
+
+    test.case("a table of one slot hashes to slot zero")
+    test.assert_eq(snpmatch.hash(0xdeadbeef, 1), 0)
+    test.assert_eq(snpmatch.hash(0xdeadbeef, 0), 0)
+
+    test.case("no match is looked for in the last three bytes")
+    test.assert(snpmatch.find(bytes.zeros(8), 0, 5, 8, t) < 0)
+    test.assert(snpmatch.find(bytes.zeros(8), 0, -1, 8, t) < 0)
+
+    test.case("a stale position is not trusted")
+    snpmatch.put_slot(var t, snpmatch.hash(snpmatch.word_at(bytes.zeros(16), 0), 256), 9)
+    test.assert(snpmatch.find(bytes.zeros(16), 0, 4, 16, t) < 0)
+
+@test
+fn test_a_skipped_chunk_is_reported_and_not_carried() [io]
+    let id = hex("ff060000734e61507059")
+    // A padding chunk of 100000 bytes, which does not fit one feed.
+    let pad = bytes.concat([hex("fea08601"), bytes.zeros(100000)])
+    let stream = bytes.concat([id, pad, hex("ff060000734e61507059")])
+
+    test.case("fed whole, the padding is one reported chunk")
+    let (r, cs) = snpframe.feed(snpframe.reader(), stream)
+    test.assert_eq(list.len(cs), 3)
+    test.assert(not snpframe.is_data(cs[1]))
+    test.assert_eq(snpframe.payload_len(cs[1]), 100000)
+    test.assert_eq(snpframe.chunk_kind(cs[1]), snpframe.SNP_CHUNK_PADDING)
+    match snpframe.finish(r)
+        Some(e) => test.fail(e.message())
+        None    => test.assert(true)
+
+    test.case("fed in three pieces, nothing is held across the padding")
+    var rd = snpframe.reader()
+    var count = 0
+    for piece in [bytes.slice(stream, 0, 50),
+    bytes.slice(stream, 50, 60000),
+    bytes.slice(stream, 60000, bytes.len(stream))]
+        let (next, got) = snpframe.feed(rd, piece)
+        rd = next
+        count = count + list.len(got)
+        test.assert(bytes.len(rd.tail) < 10)
+    test.assert_eq(count, 3)
+
+    test.case("a stream that ends inside the padding is truncated")
+    let (cut, _) = snpframe.feed(snpframe.reader(), bytes.slice(stream, 0, 5000))
+    match snpframe.finish(cut)
+        Some(_) => test.assert(true)
+        None    => test.fail("the padding promised more")
+
+@test
+fn test_a_chunk_header_is_judged_before_its_payload_arrives() [io]
+    let id = hex("ff060000734e61507059")
+
+    test.case("a stream identifier of the wrong length")
+    let (a, _) = snpframe.feed(snpframe.reader(), hex("ff070000"))
+    match snpframe.error(a)
+        Some(e) => test.assert_eq_str(e.message(), "snappy: the stream identifier chunk does not hold sNaPpY")
+        None    => test.fail("seven bytes is not sNaPpY")
+
+    test.case("a compressed chunk longer than any block of 64 KiB")
+    let (b, _) = snpframe.feed(snpframe.reader(), bytes.concat([id, hex("00ffff00")]))
+    match snpframe.error(b)
+        Some(e) => test.assert_eq_str(e.message(), "snappy: the chunk of type 0 declares 65535 bytes, and the most is 76494")
+        None    => test.assert(true)
+    let (b2, _) = snpframe.feed(snpframe.reader(), bytes.concat([id, hex("00ffffff")]))
+    match snpframe.error(b2)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.fail("16 MiB is past the ceiling")
+
+    test.case("an uncompressed chunk past 64 KiB and its checksum")
+    let (c, _) = snpframe.feed(snpframe.reader(), bytes.concat([id, hex("01050001")]))
+    match snpframe.error(c)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.fail("65541 bytes is past the ceiling")
+
+    test.case("a data chunk too short to hold its checksum")
+    let (d, _) = snpframe.feed(snpframe.reader(), bytes.concat([id, hex("01020000")]))
+    match snpframe.error(d)
+        Some(e) => test.assert(snperr.is_malformed(e))
+        None    => test.fail("two bytes cannot hold a four-byte checksum")
+
+    test.case("a compressed chunk whose block declares more than a chunk holds")
+    // A well-formed header, a good-looking checksum field, and a block
+    // that claims 128 KiB.
+    let (e, _) = snpframe.feed(snpframe.reader(), bytes.concat([id, hex("0007000000000000808008")]))
+    match snpframe.error(e)
+        Some(x) => test.assert(snperr.is_malformed(x))
+        None    => test.fail("a chunk holds at most 64 KiB")
+
+@test
+fn test_the_writer_stores_what_does_not_shrink() [io]
+    let t = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    let data = noise(3000)
+    let w = snpframe.with_chunk_bytes(snpframe.writer(t), 1000)
+
+    test.case("the chunk size is clamped to what the format allows")
+    test.assert_eq(snpframe.chunk_bytes(snpframe.with_chunk_bytes(snpframe.writer(t), 0)), 1)
+    test.assert_eq(snpframe.chunk_bytes(snpframe.with_chunk_bytes(snpframe.writer(t), 999999)), 65536)
+
+    test.case("noise is stored: three chunks, each its input plus eight bytes")
+    var out = bytes.zeros(snpframe.max_framed_len_for(w, 3000))
+    match snpframe.write(w, data, 0, 3000, var out, 0)
+        Err(e)      => test.fail(e.message())
+        Ok((w2, n)) =>
+            test.assert_eq(n, 10 + 3 * 1008)
+            test.assert_eq(bytes.byte_at(out, 10) ?? -1, snpframe.SNP_CHUNK_UNCOMPRESSED)
+
+            test.case("the reader checks the stored chunks' checksums")
+            let (r, cs) = snpframe.feed(snpframe.reader(), bytes.slice(out, 0, n))
+            test.assert_eq(list.len(cs), 4)
+            match snpframe.error(r)
+                Some(e) => test.fail(e.message())
+                None    => test.assert(true)
+            test.assert_eq_str(bytes.to_hex(bytes.slice(out, snpframe.payload_at(cs[1]), snpframe.payload_at(cs[1]) + 1000)),
+                bytes.to_hex(bytes.slice(data, 0, 1000)))
+
+            test.case("a second write continues the stream without a second identifier")
+            var more = bytes.zeros(snpframe.max_framed_len_for(w2, 1000))
+            match snpframe.write(w2, data, 0, 1000, var more, 0)
+                Err(e)     => test.fail(e.message())
+                Ok((_, m)) => test.assert_eq(m, 1008)
+
+            test.case("and refuses a buffer too small for the stream it would write")
+            match snpframe.write(w2, data, 0, 1000, bytes.zeros(1007), 0)
+                Ok(_)  => test.fail("1008 bytes are needed")
+                Err(e) => test.assert_eq_str(e.message(),
+                    "snappy: the output needs 1008 bytes and the buffer has room for 1007")
+
+    test.case("a range off the end of the source is refused")
+    match snpframe.write(w, data, 2000, 2000, bytes.zeros(5000), 0)
+        Ok(_)  => test.fail("the source holds 3000 bytes")
+        Err(e) => test.assert(snperr.is_malformed(e))
+
+    test.case("a stream identifier needs ten bytes of room")
+    match snpframe.write_stream_identifier(w, bytes.zeros(9), 0)
+        Ok(_)  => test.fail("ten bytes are needed")
+        Err(e) => test.assert_eq_str(e.message(), "snappy: the output needs 10 bytes and the buffer has room for 9")

@@ -13,11 +13,6 @@ great many internal remote-procedure-call systems.
 This package brings both of Snappy's formats to novo-lang, and performs no input
 or output itself.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared with
-its full signature, but every body is a `todo()` that panics when called. The
-package is published so its design can be reviewed and depended on before it is
-implemented. Version 0.1.0 will be the first working release.
-
 ## What Snappy is
 
 **The block format** is a *varint* holding the uncompressed length, followed by
@@ -71,8 +66,8 @@ fn main() [io]
             // checked.
             match snpblock.decoded_len(src, 0)
                 Ok(size) =>
-                    let out = bytes.zeros(size)
-                    match snpblock.decompress_into(src, 0, bytes.len(src), out, 0)
+                    var out = bytes.zeros(size)
+                    match snpblock.decompress_into(src, 0, bytes.len(src), var out, 0)
                         Ok(n)  => println("${n} bytes")     // 64 bytes
                         Err(e) => println("malformed")
                 Err(e) => println("malformed header")
@@ -86,8 +81,7 @@ novo pkg build
 novo test
 ```
 
-Today `novo test` fails on purpose: every assertion reaches
-`not implemented: snappy-nv.<module>.<fn>`.
+The tests are checked against the reference library; see "Test vectors".
 
 ## What the package contains
 
@@ -180,6 +174,30 @@ produced)`, `SnpCopyOffsetZero(at)`, `SnpLengthMismatch(declared, produced)`,
 `SnpMissingStreamIdentifier(kind)`, `SnpBadStreamIdentifier`,
 `SnpReservedUnskippable(kind)` and `SnpChecksumMismatch(want, got)`.
 
+## Writing and reading a stream
+
+`snpframe.feed` answers chunks as ranges. The ranges are counted in
+`snpframe.joined(reader, src)`, which is `src` itself unless the reader was
+carrying bytes from an earlier feed. A caller reading the payloads builds the
+joined buffer before it calls `feed`.
+
+A chunk whose header is already wrong stops the reader at once, without waiting
+for the payload: a reserved unskippable type, a first chunk that is not the
+stream identifier, an identifier of the wrong length, and a chunk longer than
+the format allows. A padding or skippable chunk is reported and its bytes are
+discarded as they arrive, so a 16 MiB padding chunk costs no memory.
+
+With checking on, the reader checks the masked CRC-32C of every data chunk. A
+compressed chunk's checksum is over what it decompresses to, so the reader
+decompresses it into a buffer it drops. That is a second decompression for a
+caller that goes on to decompress the chunk itself, and `without_verify` is the
+decision to skip both.
+
+`snpframe.write` needs `max_framed_len_for(writer, n)` bytes of room, or
+`max_framed_len(n)` for a writer at the format's chunk size. Each call matches
+in a zeroed table of the size the writer was given, so the caller's table is
+never written.
+
 ## The encoder's table
 
 Snappy has **one** compression setting: the size of the hash table mapping four
@@ -247,42 +265,44 @@ crc-nv besides. Those three are the host's half.
 
 `google/snappy` is the oracle: `format_description.txt` for the block format,
 `framing_format.txt` for the stream, and the C++ source for the encoder's
-heuristics and its `32 + n + n/6` size bound.
+heuristics and its `32 + n + n/6` size bound. The reference library,
+`libsnappy` 1.1.10, produced the vectors.
 
-The tests carry decode vectors written out by hand, each with its meaning beside
-it: the empty block, a one-byte literal, a three-byte literal, an eight-byte run
-through a 1-byte-offset copy, a sixty-four-byte run through a 2-byte-offset
-copy, and four malformed blocks — a copy reaching before its own output, a
-truncated literal, a six-byte varint, and a four-gigabyte declaration.
+`tests/snappy_oracle_tests.nv` carries:
 
-**The encoder is tested by round trip and by its size bound, not against exact
-bytes.** Snappy's decoder is fully determined by the format and its encoder is
-not: the reference's output is one legal encoding among many, and pinning it
-here would pin this package to a heuristic instead of to a format. The
-reference's own corpus — `html`, `urls.10K`, `fireworks.jpeg` and the rest — is
-what an implementation measures its ratio against, and it belongs in a benchmark
-rather than in a suite that has to run everywhere.
+- **Reference blocks.** The reference compressor's output for 45 inputs of five
+  kinds (zeros, a short pattern, text, uniform bytes, mixed runs) from 0 to 2500
+  bytes. The decoder has to give the input back, and `validate` has to accept
+  the block.
+- **Damaged blocks.** 84 reference blocks with one to three bytes changed or the
+  tail cut off, and what the reference decoder answered: its refusal, or the
+  bytes. This decoder agrees on every one, 35 refusals and 49 outputs. A decoder
+  that is looser than the reference reads where it should stop, and one that is
+  stricter rejects a file the reference reads.
+- **The encoder by round trip.** Every kind at 16 lengths from 0 to 70000 bytes
+  compresses, stays within `max_compressed_len`, and decompresses to the input.
+- **A framed stream built outside the package**: the identifier and three
+  chunks, with the masked CRC-32C computed by an independent implementation.
+  The reader checks every checksum, whole and one byte at a time, and names a
+  wrong one.
 
-## Implementation status
+**The encoder is not pinned to the reference's exact bytes.** Snappy's decoder
+is fully determined by the format and its encoder is not: the reference's output
+is one legal encoding among many, and pinning it here would pin this package to
+a heuristic instead of to a format. The other direction was checked when the
+encoder was written: the reference decoder accepted this encoder's output for
+135 inputs from 0 to 200000 bytes, with outputs up to 7% larger than the reference's on text, 2% on mixed data and within 1% on runs and noise, and
+an independent reader accepted the writer's streams, including the stored chunks
+that noise produces. The reference's own corpus — `html`, `urls.10K`,
+`fireworks.jpeg` and the rest — is what an implementation measures its ratio
+against, and it belongs in a benchmark rather than in a suite that has to run
+everywhere.
 
-| Item | Implemented |
-| --- | --- |
-| The twenty-nine `SNP_*` constants | yes (they are constants) |
-| `snperr.SnpError`, `snpframe.SnpChunk`, `.SnpReader`, `.SnpWriter` | declared |
-| `snptag.kind_of`, `.extra_bytes`, `.literal_length`, `.copy_length`, `.copy_offset` | no |
-| `snptag.literal_tag`, `.literal_header_bytes`, `.copy_kind_for`, `.copy_tag`, `.copy_bytes`, `.copy_extra` | no |
-| `snptag.varint_bytes`, `.varint_byte`, `.varint_step`, `.varint_is_last` | no |
-| `snpblock.decoded_len`, `.header_bytes`, `.validate` | no |
-| `snpblock.decompress_into`, `.decompress` | no |
-| `snpblock.max_compressed_len`, `.compress_into`, `.compress`, `.write_header` | no |
-| `snpmatch.table_slots_for`, `.table_bytes`, `.table_slots`, `.check_table`, `.clear` | no |
-| `snpmatch.word_at`, `.hash`, `.slot`, `.put_slot`, `.match_len`, `.find` | no |
-| `snpframe.mask_crc`, `.unmask_crc`, `.chunk_crc` | no |
-| `snpframe.chunk` and the six chunk accessors, `.disposition` | no |
-| `snpframe.reader`, `.without_verify`, `.verifies`, `.is_started`, `.error`, `.feed`, `.finish` | no |
-| `snpframe.writer`, `.with_chunk_bytes`, `.chunk_bytes`, `.writer_started` | no |
-| `snpframe.max_framed_len`, `.write_stream_identifier`, `.should_store`, `.write` | no |
-| `snperr.describe`, `.is_malformed`, `.offset_of`, `SnpError.message` | no |
+`tests/snappy_edges_tests.nv` carries the refusals and corners: headers that do
+not end, each way an element can be damaged, rooms that are too small, padding
+chunks that do not fit one feed, chunk headers judged before their payload
+arrives, and the writer's stored chunks. The suites of each module carry the
+format's constants and the arithmetic of the tag byte.
 
 ## Licence
 

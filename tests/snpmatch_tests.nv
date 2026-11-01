@@ -1,10 +1,6 @@
 // snpmatch_tests.nv — the encoder's hash table, which is Snappy's one
 // knob and the caller's memory.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: snappy-nv.snpmatch.<fn>`.
-// That is the expected result until the bodies land.
-//
 // WHAT IS ASSERTED HERE IS SIZE AND NEVER CORRECTNESS.  A matcher that
 // finds a match produces a smaller block; a matcher that misses one
 // produces a bigger block; both decode to the same bytes.  That is why
@@ -68,17 +64,17 @@ fn test_a_table_is_refused_rather_than_rounded() [io]
 @test
 fn test_slots_are_read_and_written_by_index() [io]
     test.case("a cleared table answers the same thing for every slot")
-    let t = snpmatch.clear(bytes.zeros(snpmatch.table_bytes(1024)))
+    var t = snpmatch.clear(bytes.zeros(snpmatch.table_bytes(1024)))
     test.assert_eq(snpmatch.slot(t, 0), snpmatch.slot(t, 1023))
     test.assert_eq(bytes.len(t), 4096)
 
     test.case("a written slot reads back")
-    test.assert_eq(snpmatch.slot(snpmatch.put_slot(t, 7, 12345), 7), 12345)
+    snpmatch.put_slot(var t, 7, 12345)
+    test.assert_eq(snpmatch.slot(t, 7), 12345)
 
     test.case("and writing one does not move its neighbours")
-    let u = snpmatch.put_slot(t, 7, 12345)
-    test.assert_eq(snpmatch.slot(u, 6), snpmatch.slot(t, 6))
-    test.assert_eq(snpmatch.slot(u, 8), snpmatch.slot(t, 8))
+    test.assert_eq(snpmatch.slot(t, 6), 0)
+    test.assert_eq(snpmatch.slot(t, 8), 0)
 
 @test
 fn test_the_hash_is_a_multiply_and_a_mask() [io]
@@ -113,7 +109,7 @@ fn test_match_extension_counts_bytes_and_stops_at_the_limit() [io]
 @test
 fn test_find_answers_a_position_or_a_negative_number() [io]
     test.case("an empty table finds nothing")
-    let t = snpmatch.clear(bytes.zeros(snpmatch.table_bytes(1024)))
+    var t = snpmatch.clear(bytes.zeros(snpmatch.table_bytes(1024)))
     test.assert(snpmatch.find(bytes.zeros(64), 0, 0, 64, t) < 0)
 
     test.case("and a table holding a real earlier position finds it")
@@ -121,5 +117,5 @@ fn test_find_answers_a_position_or_a_negative_number() [io]
     // bounds the encoder's work per byte and what makes its ratio the
     // modest one it is.
     let run = bytes.zeros(64)
-    let seeded = snpmatch.put_slot(t, snpmatch.hash(snpmatch.word_at(run, 0), 1024), 0)
-    test.assert_eq(snpmatch.find(run, 0, 8, 64, seeded), 0)
+    snpmatch.put_slot(var t, snpmatch.hash(snpmatch.word_at(run, 0), 1024), 0)
+    test.assert_eq(snpmatch.find(run, 0, 8, 64, t), 0)

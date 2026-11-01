@@ -1,9 +1,6 @@
 // snptag.nv — the tag byte and the varint, as arithmetic, with no
 // `Bytes` and no `Str` anywhere in the module.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE WHOLE SNAPPY BLOCK FORMAT IS IN THIS MODULE'S ARITHMETIC.  A
 // block is a varint length followed by elements, and every element
 // begins with one tag byte whose low two bits say which of four kinds
@@ -97,8 +94,9 @@ pub const SNP_BLOCK_BYTES_MOST = 4294967295
 // fn main() [io]
 //     println("${snptag.kind_of(0x00)}")                    // 0
 // ```
-pub fn kind_of(tag: Int) -> Int []
-    todo("snappy-nv.snptag.kind_of")
+pub @tier(embedded)
+fn kind_of(tag: Int) -> Int []
+    tag & 3
 
 // How many bytes follow `tag` before the element's payload (for a
 // literal) or before the next element (for a copy).
@@ -113,8 +111,21 @@ pub fn kind_of(tag: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.extra_bytes(0x01)}")                // 1
 // ```
-pub fn extra_bytes(tag: Int) -> Int []
-    todo("snappy-nv.snptag.extra_bytes")
+pub @tier(embedded)
+fn extra_bytes(tag: Int) -> Int []
+    let kind = tag & 3
+    if kind == SNP_KIND_LITERAL
+        let n = (tag & 0xFF) >> 2
+        if n < SNP_LITERAL_INLINE_MOST
+            0
+        else
+            n - SNP_LITERAL_INLINE_MOST + 1
+    else if kind == SNP_KIND_COPY_1
+        1
+    else if kind == SNP_KIND_COPY_2
+        2
+    else
+        4
 
 // A literal's length, given its tag and up to four following bytes.
 //
@@ -132,8 +143,21 @@ pub fn extra_bytes(tag: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.literal_length(0x00, 0, 0, 0, 0)}")  // 1
 // ```
-pub fn literal_length(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
-    todo("snappy-nv.snptag.literal_length")
+pub @tier(embedded)
+fn literal_length(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
+    let n = (tag & 0xFF) >> 2
+    if n < SNP_LITERAL_INLINE_MOST
+        n + 1
+    else
+        let k = n - SNP_LITERAL_INLINE_MOST + 1
+        var v = e0 & 0xFF
+        if k > 1
+            v = v | ((e1 & 0xFF) << 8)
+        if k > 2
+            v = v | ((e2 & 0xFF) << 16)
+        if k > 3
+            v = v | ((e3 & 0xFF) << 24)
+        v + 1
 
 // A copy element's length, given its tag.
 //
@@ -147,8 +171,15 @@ pub fn literal_length(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.copy_length(0x01)}")                 // 4
 // ```
-pub fn copy_length(tag: Int) -> Int []
-    todo("snappy-nv.snptag.copy_length")
+pub @tier(embedded)
+fn copy_length(tag: Int) -> Int []
+    let kind = tag & 3
+    if kind == SNP_KIND_COPY_1
+        SNP_COPY_1_LENGTH_LEAST + (((tag & 0xFF) >> 2) & 7)
+    else if kind == SNP_KIND_LITERAL
+        0
+    else
+        1 + ((tag & 0xFF) >> 2)
 
 // A copy element's offset, given its tag and up to four following
 // bytes.
@@ -164,8 +195,17 @@ pub fn copy_length(tag: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.copy_offset(0x01, 5, 0, 0, 0)}")     // 5
 // ```
-pub fn copy_offset(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
-    todo("snappy-nv.snptag.copy_offset")
+pub @tier(embedded)
+fn copy_offset(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
+    let kind = tag & 3
+    if kind == SNP_KIND_COPY_1
+        (((tag & 0xFF) >> 5) << 8) | (e0 & 0xFF)
+    else if kind == SNP_KIND_COPY_2
+        (e0 & 0xFF) | ((e1 & 0xFF) << 8)
+    else if kind == SNP_KIND_COPY_4
+        (e0 & 0xFF) | ((e1 & 0xFF) << 8) | ((e2 & 0xFF) << 16) | ((e3 & 0xFF) << 24)
+    else
+        0
 
 // ── Writing a tag ────────────────────────────────────────────────────
 
@@ -181,8 +221,13 @@ pub fn copy_offset(tag: Int, e0: Int, e1: Int, e2: Int, e3: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.literal_tag(1)}")                    // 0
 // ```
-pub fn literal_tag(n: Int) -> Int []
-    todo("snappy-nv.snptag.literal_tag")
+pub @tier(embedded)
+fn literal_tag(n: Int) -> Int []
+    let m = n - 1
+    if m < SNP_LITERAL_INLINE_MOST
+        m << 2
+    else
+        (SNP_LITERAL_INLINE_MOST - 2 + literal_header_bytes(n)) << 2
 
 // How many bytes a literal of `n` bytes costs in tag and length, not
 // counting the literal itself: 1 through 5.
@@ -197,8 +242,19 @@ pub fn literal_tag(n: Int) -> Int []
 //     println("${snptag.literal_header_bytes(60)}")          // 1
 //     println("${snptag.literal_header_bytes(61)}")          // 2
 // ```
-pub fn literal_header_bytes(n: Int) -> Int []
-    todo("snappy-nv.snptag.literal_header_bytes")
+pub @tier(embedded)
+fn literal_header_bytes(n: Int) -> Int []
+    let m = n - 1
+    if m < SNP_LITERAL_INLINE_MOST
+        1
+    else if m < 256
+        2
+    else if m < 65536
+        3
+    else if m < 16777216
+        4
+    else
+        5
 
 // Which copy kind encodes a length and an offset most cheaply.
 //
@@ -213,8 +269,14 @@ pub fn literal_header_bytes(n: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.copy_kind_for(4, 5)}")               // 1
 // ```
-pub fn copy_kind_for(length: Int, offset: Int) -> Int []
-    todo("snappy-nv.snptag.copy_kind_for")
+pub @tier(embedded)
+fn copy_kind_for(length: Int, offset: Int) -> Int []
+    if length >= SNP_COPY_1_LENGTH_LEAST and length <= SNP_COPY_1_LENGTH_MOST and offset <= SNP_COPY_1_OFFSET_MOST
+        SNP_KIND_COPY_1
+    else if offset <= 65535
+        SNP_KIND_COPY_2
+    else
+        SNP_KIND_COPY_4
 
 // The tag byte for a copy of `length` at `offset`, in the kind
 // `copy_kind_for` chooses.
@@ -225,8 +287,13 @@ pub fn copy_kind_for(length: Int, offset: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.kind_of(snptag.copy_tag(4, 5))}")    // 1
 // ```
-pub fn copy_tag(length: Int, offset: Int) -> Int []
-    todo("snappy-nv.snptag.copy_tag")
+pub @tier(embedded)
+fn copy_tag(length: Int, offset: Int) -> Int []
+    let kind = copy_kind_for(length, offset)
+    if kind == SNP_KIND_COPY_1
+        ((offset >> 8) << 5) | ((length - SNP_COPY_1_LENGTH_LEAST) << 2) | SNP_KIND_COPY_1
+    else
+        ((length - 1) << 2) | kind
 
 // How many bytes a copy of `length` at `offset` costs in total: 2, 3
 // or 5.
@@ -237,8 +304,9 @@ pub fn copy_tag(length: Int, offset: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.copy_bytes(4, 5)}")                  // 2
 // ```
-pub fn copy_bytes(length: Int, offset: Int) -> Int []
-    todo("snappy-nv.snptag.copy_bytes")
+pub @tier(embedded)
+fn copy_bytes(length: Int, offset: Int) -> Int []
+    1 + extra_bytes(copy_tag(length, offset))
 
 // Extra byte `i` of a copy tag's offset field, for `i` below
 // `extra_bytes(copy_tag(length, offset))`.
@@ -249,8 +317,9 @@ pub fn copy_bytes(length: Int, offset: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.copy_extra(4, 5, 0)}")               // 5
 // ```
-pub fn copy_extra(length: Int, offset: Int, i: Int) -> Int []
-    todo("snappy-nv.snptag.copy_extra")
+pub @tier(embedded)
+fn copy_extra(length: Int, offset: Int, i: Int) -> Int []
+    (offset >> (8 * i)) & 0xFF
 
 // ── The leading varint ───────────────────────────────────────────────
 
@@ -263,8 +332,18 @@ pub fn copy_extra(length: Int, offset: Int, i: Int) -> Int []
 //     println("${snptag.varint_bytes(127)}")                 // 1
 //     println("${snptag.varint_bytes(128)}")                 // 2
 // ```
-pub fn varint_bytes(n: Int) -> Int []
-    todo("snappy-nv.snptag.varint_bytes")
+pub @tier(embedded)
+fn varint_bytes(n: Int) -> Int []
+    if n < 128
+        1
+    else if n < 16384
+        2
+    else if n < 2097152
+        3
+    else if n < 268435456
+        4
+    else
+        5
 
 // Byte `i` of the varint encoding of `n`.
 //
@@ -278,8 +357,15 @@ pub fn varint_bytes(n: Int) -> Int []
 //     println("${snptag.varint_byte(128, 0)}")               // 128
 //     println("${snptag.varint_byte(128, 1)}")               // 1
 // ```
-pub fn varint_byte(n: Int, i: Int) -> Int []
-    todo("snappy-nv.snptag.varint_byte")
+pub @tier(embedded)
+fn varint_byte(n: Int, i: Int) -> Int []
+    let last = varint_bytes(n) - 1
+    if i < 0 or i > last
+        0
+    else if i == last
+        (n >> (7 * i)) & 0x7F
+    else
+        ((n >> (7 * i)) & 0x7F) | 0x80
 
 // One step of decoding a varint: `acc` with `b`'s seven payload bits
 // placed at group `i`.
@@ -295,8 +381,9 @@ pub fn varint_byte(n: Int, i: Int) -> Int []
 //     println("${snptag.varint_step(0, 128, 0)}")            // 0
 //     println("${snptag.varint_step(0, 1, 1)}")              // 128
 // ```
-pub fn varint_step(acc: Int, b: Int, i: Int) -> Int []
-    todo("snappy-nv.snptag.varint_step")
+pub @tier(embedded)
+fn varint_step(acc: Int, b: Int, i: Int) -> Int []
+    acc | ((b & 0x7F) << (7 * i))
 
 // Whether `b` is a varint's last byte: its high bit is clear.
 //
@@ -306,5 +393,6 @@ pub fn varint_step(acc: Int, b: Int, i: Int) -> Int []
 // fn main() [io]
 //     println("${snptag.varint_is_last(0x7f)}")              // true
 // ```
-pub fn varint_is_last(b: Int) -> Bool []
-    todo("snappy-nv.snptag.varint_is_last")
+pub @tier(embedded)
+fn varint_is_last(b: Int) -> Bool []
+    (b & 0x80) == 0

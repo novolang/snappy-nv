@@ -1,10 +1,6 @@
 // snpblock_tests.nv — the block format, against blocks whose bytes are
 // written out here and whose meaning is the specification's.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: snappy-nv.snpblock.<fn>`.
-// That is the expected result until the bodies land.
-//
 // THE VECTORS ARE DECODE VECTORS, AND THAT IS DELIBERATE.  Snappy's
 // DECODER is fully determined by the format: a given block means one
 // thing.  Its ENCODER is not — the reference implementation's output
@@ -229,9 +225,9 @@ fn test_the_encoder_round_trips_rather_than_matching_a_heuristic() [io]
         Err(_)     => test.assert(false)
 
     test.case("compressing into a caller's buffer and table answers the length")
-    let table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
-    let dst = bytes.zeros(snpblock.max_compressed_len(16))
-    match snpblock.compress_into(bytes.zeros(16), 0, 16, table, dst, 0)
+    var table = bytes.zeros(snpmatch.table_bytes(snpmatch.SNP_TABLE_SLOTS_LEAST))
+    var dst = bytes.zeros(snpblock.max_compressed_len(16))
+    match snpblock.compress_into(bytes.zeros(16), 0, 16, var table, var dst, 0)
         Ok(n)  => test.assert(n > 0)
         Err(_) => test.assert(false)
 
