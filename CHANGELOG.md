@@ -35,6 +35,8 @@ Both Snappy formats, with a body for every function.
 - `tests/snappy_oracle_tests.nv`, `tests/snappy_edges_tests.nv` and
   `tests/coverage.sh`.
 
+This release requires novo 0.23.0 or later.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.

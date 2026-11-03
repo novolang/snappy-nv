@@ -30,7 +30,7 @@ category    = "compression"
 tags        = ["snappy", "compression", "decompression", "parquet", "framing", "crc32c", "embedded"]
 repository  = "https://github.com/novolang/snappy-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.8.9"
+novo        = ">= 0.23.0"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
