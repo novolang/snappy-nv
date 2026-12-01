@@ -1,0 +1,27 @@
+// snpcrc_tests.nv — the checksum a chunk stores, against the catalogue.
+//
+// CRC-32C over the nine bytes `123456789` is 0xE3069283, the check value
+// of the Castagnoli polynomial.  The framing format stores that value
+// masked, `((crc >> 15) | (crc << 17)) + 0xa282ead8` modulo 2^32, which
+// is 0xC78AB0E5 for the same bytes; the mask of the empty message is
+// the delta itself.  The numbers are computed apart from the package.
+
+use std.bytes
+use std.test
+use snpframe
+
+@test
+fn test_the_masked_crc_of_the_check_string_is_the_catalogue_value() []
+    test.case("the unmasked value over 123456789 is the check value of CRC-32C")
+    let msg = bytes.from_str("123456789")
+    test.assert_eq(snpframe.unmask_crc(snpframe.chunk_crc(msg, 0, 9)), 0xE3069283)
+
+    test.case("the stored value is the masked check value")
+    test.assert_eq(snpframe.chunk_crc(msg, 0, 9), 0xC78AB0E5)
+
+    test.case("a range inside a longer buffer is checksummed alone")
+    let padded = bytes.from_str("xx123456789yy")
+    test.assert_eq(snpframe.chunk_crc(padded, 2, 9), 0xC78AB0E5)
+
+    test.case("the empty message stores the mask delta")
+    test.assert_eq(snpframe.chunk_crc(msg, 0, 0), snpframe.SNP_CRC_MASK_DELTA)

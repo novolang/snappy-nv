@@ -1,6 +1,6 @@
 [package]
 name        = "snappy-nv"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "Google's Snappy for novo-lang: the block format as a decoder that answers its output size BEFORE it writes a byte and an encoder over a caller-sized hash table, plus the framing format with its masked CRC-32C as a feed-and-drain reader and writer.  Parquet's default page compression, which nothing on the registry provided."
 license     = "Apache-2.0"
 
@@ -41,7 +41,7 @@ novo        = ">= 0.23.0"
 [dependencies]
 # crc-nv, for CRC-32C.  The framing format checksums every chunk with
 # the Castagnoli polynomial and then MASKS the result, and crc-nv
-# 0.1.4 publishes `crc.crc32c()` by name with its check value
+# 0.2.0 publishes `crc.crc32c()` by name with its check value
 # asserted — so the row is NOT missing and this package takes it
 # rather than carrying a fifth copy of a CRC table.
 #
@@ -49,5 +49,5 @@ novo        = ">= 0.23.0"
 # module does not reach it: a bootloader that decompresses a bare
 # Snappy block links no CRC at all.
 #
-# `^0.1` resolves to 0.1.4, and crc-nv is `core`, so `dep-layer` holds.
-crc-nv = "^0.1"
+# `^0.2.0` resolves to 0.2.0, and crc-nv is `core`, so `dep-layer` holds.
+crc-nv = "^0.2.0"

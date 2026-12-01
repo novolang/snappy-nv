@@ -5,6 +5,16 @@ All notable changes to snappy-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.1 — 2026-12-02
+
+### Changed
+
+- The dependency range of crc-nv is `^0.2.0`.  `snpframe.chunk_crc` calls `crc.crc32c()`, which crc-nv 0.2.0 keeps, and no signature or answer changes.
+
+### Added
+
+- `tests/snpcrc_tests.nv`, one case: the checksum a chunk stores over `123456789` is 0xC78AB0E5, the mask of the CRC-32C check value 0xE3069283, over a whole buffer and over a range inside a longer one, and the empty message stores the mask delta.
+
 ## 0.1.0 — 2026-11-01
 
 Both Snappy formats, with a body for every function.
